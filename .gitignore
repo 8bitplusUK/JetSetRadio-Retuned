@@ -1,0 +1,62 @@
+# ============================================================
+#  NO GAME DATA IN THIS REPOSITORY. EVER.
+#  Jet Set Radio is (c) SEGA.
+#  This repository ships configuration and original code only;
+#  every player supplies their own disc image.
+#  `python dreamcomp/tools/audit.py assets --repo .` enforces it.
+# ============================================================
+*.cue
+*.gdi
+*.cdi
+*.chd
+*.iso
+*.bin
+*.BIN
+*.PVR
+*.DAT
+*.vmu
+*.vms
+*.vmi
+*.raw
+*.RAW
+*.AFS
+*.SFD
+*.ADX
+IP.BIN
+1ST_READ.*
+assets/
+disc_data/
+jetsetradio-image/
+
+# Extracted from the owner's disc by tools/dc.py setup
+game/extracted/
+game/suggested.toml
+
+# Build output and machine-local state
+build*/
+.dreamcomp/
+shots/
+traces/
+*.ppm
+*.log
+CLAUDE.local.md
+.claude/settings.local.json
+__pycache__/
+
+# Sega's Jet Set Radio logo, supplied locally by the owner for the menu: never commit
+frontend/game-logo.png
+
+# What install.cmd makes (first-run recompile): tools it downloads, logs, the finished game
+.tools/
+install-logs/
+/JetSetRadio-Retuned/
+
+# The release folder vendors dreamcomp: its engine's SH-4 unit-test programs are dream-recomp's own
+# tiny hand-written fixtures, not game data.
+!dreamcomp/engine/tests/**/*.bin
+
+# make-release.ps1 bookkeeping in the release folder
+.release-manifest
+
+# What update.ps1 downloads while it runs
+.update/

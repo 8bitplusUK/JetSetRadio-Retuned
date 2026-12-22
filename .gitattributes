@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.ttf binary
+*.ico binary
+
+# Windows scripts stay byte for byte (install.cmd keeps CRLF in the GitHub zip players download)
+*.cmd -text
+*.ps1 -text

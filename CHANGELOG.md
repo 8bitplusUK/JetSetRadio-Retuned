@@ -1,0 +1,12 @@
+# Changelog
+
+## 1.0.0 (2026-12-22)
+
+First release. Notes: [docs/releases/1.0.0.md](docs/releases/1.0.0.md).
+
+- Native Windows port of Jet Set Radio (Dreamcast, Europe MK-5105850 V1.002) on dreamcomp; your own disc required.
+- Original speed (30 frames a second, as on the Dreamcast) with music and effects; controllers and keyboard.
+- Widescreen 4:3 / 16:10 / 16:9 / 21:9 with HUD correction and scenery drawn to the edges; resolution up to 8x.
+- Per-pixel transparency sorting.
+- "Action HUD" menu on Escape (pauses the game), start-up hint, Restart.
+- First-run install from your own disc (install.cmd); update check at start, Update now / update.cmd rebuild the latest release.

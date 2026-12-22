@@ -1,0 +1,467 @@
+/* Jet Set Radio menu theme: the owner's "Action HUD" design (Action HUD-html.zip, 2026-12-21).
+
+   Loaded AFTER dreamcomp's default theme (tools/dreamcomp/frontend/dreamcomp.rcss), for both the
+   launcher window and the in-game panel. The panel's page structure is dreamcomp's "action" layout
+   (PortInfo::menu_layout in src/jetsetradio.cpp; docs/FRONTEND.md).
+
+   Sizes in dp: 1 dp = 1 px at a 720 px tall window, so the design's 1280 x 720 artboard is 1:1.
+   The design's slanted shapes (CSS clip-path) are white images tinted with image-color:
+   hud-shapes.png and bg-slant.png, drawn by make_shapes.py (plain geometry). Colours are
+   #rrggbb or rgba(r, g, b, 0-255). RCSS reference: https://mikke89.github.io/RmlUiDoc/
+
+   Palette
+     page #1c1e22   slant #24272c   row #262a2f   card #2c3036   segment off #3a3f46
+     ink #f2f3f5    row text #e6e8eb   muted #9aa0a8   soft #c9ccd1   outline #737373
+     accent #169fe6 (selected / focus)   accent light #7cc8f2   new #82b965
+
+   Preview every screen without starting the game:
+     jetsetradio-recomp.exe --config ..\..\game\jetsetradio.toml --launcher-screenshot <dir>\menu.png */
+
+@spritesheet hud {
+	src: hud-shapes.png;
+	resolution: 4x;
+	hud-cap-l: 4px 4px 56px 192px;
+	hud-cap-r: 68px 4px 56px 192px;
+	hud-solid: 132px 4px 8px 192px;
+	hud-block: 148px 4px 88px 88px;
+	hud-cut: 244px 4px 88px 88px;
+}
+
+body { font-family: Rajdhani; font-weight: 600; color: #f2f3f5; background-color: #1c1e22; }
+body.ingame { background-color: transparent; }
+
+/* ==== launcher ================================================================================ */
+#backdrop { decorator: image(bg-slant.png contain right bottom); }
+.band { background-color: transparent; }
+#art { right: 56dp; top: auto; bottom: 36dp; width: 229dp; height: 48dp; }
+#launcher { top: 17%; }
+#l-title { font-family: "Archivo Black"; font-weight: normal; font-size: 64dp; letter-spacing: 3dp; text-transform: uppercase; color: #ffffff; line-height: 1.1; }
+#l-sub { margin-top: 8dp; font-size: 17dp; font-weight: 700; letter-spacing: 3dp; color: #9aa0a8; }
+#lmenu { margin-top: 48dp; }
+/* the footer buttons' shape: white parallelograms, the focused one in the accent colour */
+.litem {
+	width: 320dp;
+	height: 52dp;
+	line-height: 52dp;
+	margin: 0 auto 12dp auto;
+	font-size: 22dp;
+	font-weight: 700;
+	letter-spacing: 2dp;
+	text-transform: uppercase;
+	color: #1c1e22;
+	decorator: tiled-horizontal(hud-cap-l, hud-solid, hud-cap-r);
+	image-color: #ffffff;
+}
+.litem:hover { image-color: #dfe1e4; color: #1c1e22; background-color: transparent; }
+.litem:focus { image-color: #169fe6; color: #ffffff; background-color: transparent; }
+#l-disc { margin-top: 26dp; font-family: Inter; font-size: 14dp; letter-spacing: 0; color: #9aa0a8; }
+#l-disc.ok { color: #82b965; }
+#l-disc.bad { color: #f08a83; }
+#l-change { font-size: 16dp; font-weight: 700; letter-spacing: 1dp; color: #9aa0a8; }
+#l-change:hover, #l-change:focus { color: #7cc8f2; }
+#version { left: 56dp; bottom: 36dp; font-size: 15dp; letter-spacing: 1dp; color: #9aa0a8; }
+#l-hints { right: auto; left: 50%; margin-left: -60dp; width: 120dp; text-align: center; bottom: 36dp; font-size: 16dp; font-weight: 700; letter-spacing: 1dp; color: #9aa0a8; }
+.glyph { color: #ffffff; }
+/* Inter for key caps: Rajdhani has no arrow glyphs (the hints' left/right keys drew as boxes) */
+.key { font-family: Inter; font-weight: 700; font-size: 14dp; color: #ffffff; border: 0; padding: 0 2dp; }
+
+/* ==== settings page: frame, header ============================================================ */
+#shade, body.ingame #shade { background-color: #1c1e22; }
+#panel.console, body.ingame #panel.console {
+	left: 0;
+	top: 0;
+	width: 100%;
+	height: 100%;
+	padding: 36dp 56dp;
+	box-sizing: border-box;
+	border-radius: 0;
+	background-color: #1c1e22;
+	color: #f2f3f5;
+	decorator: image(bg-slant.png contain right bottom);
+}
+#chead { display: flex; flex-direction: row; align-items: center; height: 44dp; }
+#ctitle {
+	flex: 0 0 auto;
+	font-family: "Archivo Black";
+	font-weight: normal;
+	font-size: 28dp;
+	line-height: 1.1;
+	letter-spacing: 1dp;
+	text-transform: uppercase;
+	color: #ffffff;
+	white-space: nowrap;
+}
+#cheading {
+	flex: 1 1 auto;
+	text-align: center;
+	font-family: "Archivo Black";
+	font-weight: normal;
+	font-size: 32dp;
+	line-height: 1;
+	letter-spacing: 4dp;
+	color: #9aa0a8;
+	white-space: nowrap;
+}
+#panel.console #ptabs {
+	flex: 0 0 auto;
+	width: auto;
+	height: 40dp;
+	display: flex;
+	flex-direction: row;
+	padding: 0;
+	margin: 0;
+	border-bottom: 0;
+}
+#panel.console .ptab {
+	height: 40dp;
+	line-height: 40dp;
+	padding: 0 18dp;
+	margin: 0 0 0 6dp;
+	border-bottom: 0;
+	border-radius: 0;
+	font-size: 16dp;
+	font-weight: 700;
+	letter-spacing: 1dp;
+	text-transform: uppercase;
+	color: #9aa0a8;
+	background-color: transparent;
+	decorator: tiled-horizontal(hud-cap-l, hud-solid, hud-cap-r);
+	image-color: #2c3036;
+}
+#panel.console .ptab:hover { color: #f2f3f5; image-color: #353a41; background-color: transparent; }
+#panel.console .ptab:focus { color: #ffffff; image-color: #3a3f46; background-color: transparent; }
+#panel.console .ptab.active { color: #ffffff; image-color: #169fe6; }
+#panel.console .ptab.active:focus { image-color: #45b3ec; }
+
+#cbody { flex: 1 1 0; display: flex; flex-direction: row; margin: 22dp 0; }
+
+/* ==== option rows ============================================================================= */
+#pmain { flex: 1 1 0; display: flex; flex-direction: column; align-items: flex-end; margin-right: 40dp; }
+#pmain-head { display: none; }
+#panel.console #prows { flex: 1 1 0; width: 100%; max-width: 723dp; padding: 0 14dp 0 0; overflow-y: auto; }
+#panel.console #prows .prow, #panel.console #prows.tiles .prow {
+	position: relative;
+	width: 100%;
+	height: 48dp;
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	padding: 0 34dp 0 22dp;
+	margin: 0 0 8dp 0;
+	border-left: 0;
+	border-radius: 0;
+	color: #e6e8eb;
+	background-color: transparent;
+	decorator: tiled-horizontal(hud-solid, hud-solid, hud-cap-r);
+	image-color: #262a2f;
+}
+#panel.console #prows .prow.focusable:hover { image-color: #2e3238; background-color: transparent; }
+#panel.console #prows .prow:focus, #panel.console #prows .prow.focusable:focus { color: #ffffff; image-color: #169fe6; background-color: transparent; }
+#panel.console #prows .prow.dim { image-color: #222529; }
+#panel.console #prows .plabel {
+	flex: 0 0 auto;
+	width: 220dp;
+	font-size: 20dp;
+	font-weight: 700;
+	letter-spacing: 1dp;
+	text-transform: uppercase;
+	color: #e6e8eb;
+	white-space: nowrap;
+}
+#panel.console #prows .prow:focus .plabel { color: #ffffff; }
+#panel.console #prows .prow.dim .plabel { color: #5d636b; }
+#panel.console #prows .pvalue {
+	flex: 1 1 auto;
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	margin: 0;
+	font-size: 20dp;
+	font-weight: 600;
+	color: #e6e8eb;
+}
+#panel.console #prows .pvalue { justify-content: flex-start; }
+#panel.console #prows .val { flex: 0 1 auto; min-width: 0; padding: 0 8dp; text-align: left; white-space: nowrap; }
+#panel.console #prows .chev {
+	flex: 0 0 auto;
+	width: 22dp;
+	height: 30dp;
+	line-height: 28dp;
+	text-align: center;
+	font-size: 24dp;
+	font-weight: 700;
+	border-radius: 0;
+	color: #9aa0a8;
+	background-color: transparent;
+}
+#panel.console #prows .chev:hover { color: #ffffff; background-color: transparent; }
+#panel.console #prows .prow:focus .pvalue, #panel.console #prows .prow:focus .chev { color: #ffffff; }
+/* unapplied value: a small square at the row's left end */
+#panel.console #prows .pend { position: absolute; left: 8dp; top: 20dp; width: 7dp; height: 7dp; margin: 0; border-radius: 0; background-color: transparent; }
+#panel.console #prows .prow.pending .pend { background-color: #169fe6; }
+#panel.console #prows .prow.pending:focus .pend { background-color: #ffffff; }
+#panel.console #prows .prow.pending .plabel { color: #7cc8f2; }
+#panel.console #prows .prow.pending:focus .plabel { color: #ffffff; }
+#panel.console .badge { margin-left: 10dp; padding: 0 6dp; border-radius: 0; font-size: 12dp; font-weight: 700; letter-spacing: 1dp; text-transform: uppercase; color: #9aa0a8; background-color: #3a3f46; }
+#panel.console .prow:focus .badge { color: #ffffff; background-color: #0f86c4; }
+/* "Next start" sits at the row's right end, clear of the value (the label column is narrower in game) */
+#panel.console #prows .badge { position: absolute; right: 40dp; top: 15dp; height: 18dp; line-height: 18dp; margin: 0; }
+
+/* sliders (volume, rumble): the design's skewed level segments */
+#panel.console .slider { flex: 1 1 auto; width: auto; height: 14dp; margin: 0 10dp 0 0; }
+#panel.console .track {
+	height: 14dp;
+	border-radius: 0;
+	background-color: transparent;
+	decorator: image(hud-seg.png repeat-x left center);
+	image-color: #3a3f46;
+}
+#panel.console .fill {
+	height: 14dp;
+	border-radius: 0;
+	background-color: transparent;
+	decorator: image(hud-seg.png repeat-x left center);
+	image-color: #169fe6;
+}
+#panel.console .prow:focus .track { image-color: rgba(255, 255, 255, 90); }
+#panel.console .prow:focus .fill { image-color: #ffffff; }
+#panel.console .slider-val { width: 64dp; font-size: 20dp; text-align: right; }
+
+/* on/off switches and inline buttons */
+#panel.console .switch { border-radius: 0; background-color: #3a3f46; }
+#panel.console .switch.on { background-color: #169fe6; }
+#panel.console .switch .knob { border-radius: 0; }
+#panel.console .inline-button {
+	height: 34dp;
+	line-height: 34dp;
+	padding: 0 20dp;
+	border: 0;
+	border-radius: 0;
+	font-size: 16dp;
+	font-weight: 700;
+	letter-spacing: 1dp;
+	text-transform: uppercase;
+	color: #1c1e22;
+	background-color: transparent;
+	decorator: tiled-horizontal(hud-cap-l, hud-solid, hud-cap-r);
+	image-color: #ffffff;
+}
+#panel.console .prow:focus .inline-button { color: #169fe6; background-color: transparent; image-color: #ffffff; }
+
+/* the focused option's help, under the rows */
+#panel.console #pdesc {
+	flex: 0 0 auto;
+	width: 100%;
+	max-width: 723dp;
+	height: 128dp;
+	box-sizing: border-box;
+	padding: 10dp 14dp 0 22dp;
+	overflow-y: auto;
+	border-left: 0;
+	border-top: 0;
+}
+#panel.console #pdesc-title { margin-bottom: 2dp; font-size: 16dp; font-weight: 700; letter-spacing: 1dp; text-transform: uppercase; color: #f2f3f5; }
+#panel.console #pdesc-text { font-size: 15dp; font-weight: 500; line-height: 1.3; color: #9aa0a8; }
+#panel.console #pdesc scrollbarvertical { width: 4dp; }
+#panel.console #pdesc-text b { color: #c9ccd1; }
+#panel.console #pdesc-note { margin-top: 4dp; font-size: 14dp; color: #7cc8f2; }
+
+/* sections inside long pages (Mods, Controls mappings) */
+#panel.console #prows .section, #panel.console #prows .psection { font-size: 15dp; font-weight: 700; letter-spacing: 2dp; color: #9aa0a8; }
+#panel.console #prows .muted, #panel.console .pnote { color: #9aa0a8; }
+#panel.console .mini { color: #9aa0a8; }
+#panel.console .mini:focus { color: #169fe6; }
+
+scrollbarvertical { width: 10dp; margin-left: 4dp; }
+scrollbarvertical slidertrack { background-color: #262a2f; }
+scrollbarvertical sliderbar { background-color: #169fe6; border-radius: 0; }
+
+/* About page */
+.about-text { margin: 4dp 4dp 18dp 4dp; font-size: 17dp; font-weight: 500; line-height: 1.45; color: #c9ccd1; }
+
+/* ==== Controls tab ============================================================================ */
+#panel.console #ccards { padding-top: 4dp; justify-content: space-between; }
+#panel.console .ccard-wrap { width: 23.5%; margin: 0; }
+#panel.console .ccard-label { font-size: 17dp; font-weight: 700; letter-spacing: 1dp; text-transform: uppercase; text-align: center; color: #e6e8eb; }
+#panel.console .ccard { height: 150dp; border: 0; border-radius: 0; decorator: tiled-box(hud-block, hud-block, hud-block, hud-block, hud-block, hud-block, hud-block, hud-block, hud-cut); image-color: #2c3036; }
+#panel.console .cicon { font-size: 62dp; line-height: 92dp; padding-top: 4dp; color: #f2f3f5; }
+#panel.console .ccard.empty .cicon { color: #3a3f46; }
+#panel.console .cdev { font-size: 15dp; padding: 0 8dp; color: #e6e8eb; }
+#panel.console .cdev2 { font-size: 13dp; padding: 0 8dp; color: #9aa0a8; }
+#panel.console .ccard-wrap .button { min-width: 0; margin: 12dp 0 0 0; padding: 0; }
+#panel.console .ctitle { color: #ffffff; text-transform: uppercase; }
+#panel.console .chint { color: #9aa0a8; }
+#panel.console .clabel { font-size: 18dp; color: #e6e8eb; text-transform: uppercase; }
+#panel.console .crow { border-radius: 0; }
+#panel.console .crow:hover { background-color: #262a2f; }
+#panel.console .cslot { border-radius: 0; border: 0; color: #e6e8eb; background-color: #262a2f; }
+#panel.console .cslot:hover { background-color: #2e3238; color: #ffffff; }
+#panel.console .cslot:focus { color: #ffffff; background-color: #169fe6; }
+#panel.console .ctrash { border-radius: 0; }
+
+/* ==== side column ============================================================================= */
+#paside { flex: 0 0 auto; width: 318dp; display: flex; flex-direction: column; }
+.acard {
+	box-sizing: border-box;
+	margin-bottom: 18dp;
+	padding: 20dp 24dp;
+	border-radius: 0;
+	background-color: transparent;
+	decorator: tiled-box(hud-block, hud-block, hud-block, hud-block, hud-block, hud-block, hud-block, hud-block, hud-cut);
+	image-color: #2c3036;
+	font-size: 15dp;
+	color: #c9ccd1;
+}
+.acard-h { margin-bottom: 8dp; font-size: 15dp; font-weight: 700; letter-spacing: 2dp; color: #9aa0a8; }
+.acard.build { image-color: #169fe6; color: #ffffff; }
+.acard.build .acard-h { margin-bottom: 0; color: #ffffff; }
+.cver { margin: 2dp 0 6dp 0; font-family: "Archivo Black"; font-weight: normal; font-size: 46dp; line-height: 1; color: #ffffff; }
+.acard.build .cline { font-size: 16dp; font-weight: 600; color: #ffffff; }
+.acard.dark { padding: 16dp 24dp 18dp 24dp; image-color: #2c3036; color: #c9ccd1; }
+.acard.dark .acard-h + .csmall { display: none; }
+.acard.dark .acard-h { margin-bottom: 6dp; color: #9aa0a8; }
+.csmall { font-size: 15dp; font-weight: 500; color: #c9ccd1; }
+.cbig { margin: 2dp 0 2dp 0; font-size: 22dp; font-weight: 700; line-height: 1.2; color: #ffffff; }
+.cgap { margin-bottom: 12dp; }
+.cbtn {
+	height: 44dp;
+	line-height: 44dp;
+	border-radius: 0;
+	text-align: center;
+	font-weight: 700;
+	letter-spacing: 1dp;
+	text-transform: uppercase;
+}
+.cbtn.primary {
+	height: 42dp;
+	line-height: 42dp;
+	font-size: 18dp;
+	color: #1c1e22;
+	background-color: transparent;
+	decorator: tiled-horizontal(hud-cap-l, hud-solid, hud-cap-r);
+	image-color: #ffffff;
+}
+.cbtn.ghost { height: 36dp; line-height: 32dp; margin-top: 8dp; font-size: 16dp; font-weight: 600; color: #f2f3f5; border: 2dp #737373; background-color: transparent; }
+.cbtn.small { height: 30dp; line-height: 26dp; font-size: 14dp; }
+.cbtn.focusable:hover { border-color: #9aa0a8; background-color: transparent; }
+.cbtn.focusable:focus { border-color: #169fe6; color: #ffffff; background-color: #169fe6; }
+.cbtn.primary.focusable:hover { image-color: #dfe1e4; }
+.cbtn.primary.focusable:focus { image-color: #169fe6; color: #ffffff; background-color: transparent; }
+.cbtn.off { opacity: 0.35; }
+.cnote { margin-top: 6dp; font-size: 13dp; color: #9aa0a8; }
+.cline { margin-bottom: 2dp; }
+/* the owner's 8BITPLUS logo on its own card, as in the design */
+#clogo {
+	flex-shrink: 0;
+	width: 229dp;
+	height: 48dp;
+	padding: 18dp 44dp 18dp 45dp;
+	background-color: #2c3036;
+}
+
+/* ==== footer ================================================================================== */
+#panel.console #pfoot { height: 42dp; padding: 0; border-top: 0; }
+#panel.console #phints { font-size: 17dp; font-weight: 600; letter-spacing: 1dp; color: #9aa0a8; }
+#panel.console .glyph { font-size: 20dp; color: #ffffff; }
+#panel.console .hint-text { margin-right: 24dp; text-transform: uppercase; }
+#panel.console #pending { margin-right: 14dp; font-size: 16dp; font-weight: 700; color: #7cc8f2; }
+#panel.console .button, #panel.console .pquit {
+	min-width: 95dp;
+	height: 42dp;
+	line-height: 42dp;
+	padding: 0 26dp;
+	margin: 0 0 0 10dp;
+	border: 0;
+	border-radius: 0;
+	text-align: center;
+	font-family: Rajdhani;
+	font-size: 18dp;
+	font-weight: 700;
+	letter-spacing: 1dp;
+	text-transform: uppercase;
+	color: #1c1e22;
+	background-color: transparent;
+	decorator: tiled-horizontal(hud-cap-l, hud-solid, hud-cap-r);
+	image-color: #ffffff;
+}
+#panel.console .button:hover { image-color: #dfe1e4; background-color: transparent; }
+#panel.console .button:focus { color: #ffffff; image-color: #169fe6; background-color: transparent; }
+#panel.console .button.attention { color: #0f86c4; }
+#panel.console .button.attention:focus { color: #ffffff; }
+/* Quit: the accent button; focused, it turns white with accent text */
+#panel.console .button.pquit, #panel.console .pquit { color: #ffffff; image-color: #169fe6; }
+#panel.console .button.pquit:hover, #panel.console .pquit:hover { color: #ffffff; image-color: #45b3ec; }
+#panel.console .button.pquit:focus, #panel.console .pquit:focus { color: #169fe6; image-color: #ffffff; }
+
+/* ==== dialogs (Quit?, Restart?) =============================================================== */
+#mshade { background-color: rgba(18, 20, 23, 200); }
+#modal {
+	padding: 26dp 30dp 26dp 30dp;
+	border: 0;
+	border-radius: 0;
+	background-color: transparent;
+	decorator: tiled-box(hud-block, hud-block, hud-block, hud-block, hud-block, hud-block, hud-block, hud-block, hud-cut);
+	image-color: #2c3036;
+}
+.mtitle, #modal.confirm .mtitle { font-family: "Archivo Black"; font-weight: normal; font-size: 24dp; letter-spacing: 1dp; color: #ffffff; }
+.mtext { font-size: 18dp; font-weight: 500; color: #c9ccd1; }
+.hashes { color: #9aa0a8; }
+#modal .button {
+	min-width: 110dp;
+	height: 42dp;
+	line-height: 42dp;
+	padding: 0 26dp;
+	border: 0;
+	border-radius: 0;
+	font-size: 18dp;
+	font-weight: 700;
+	letter-spacing: 1dp;
+	text-transform: uppercase;
+	color: #1c1e22;
+	background-color: transparent;
+	decorator: tiled-horizontal(hud-cap-l, hud-solid, hud-cap-r);
+	image-color: #ffffff;
+}
+#modal .button:focus { color: #ffffff; image-color: #169fe6; }
+#modal .button.danger { color: #ffffff; image-color: #169fe6; }
+#modal .button.danger:focus { color: #169fe6; image-color: #ffffff; }
+
+/* ==== start-up hint over the game ("Press Esc to open the menu") ============================== */
+#mhint { font-family: Rajdhani; font-weight: 700; font-size: 20dp; letter-spacing: 1dp; background-color: rgba(28, 30, 34, 220); }
+#mhint .mkey { font-family: Rajdhani; font-weight: 700; border-color: #169fe6; background-color: #169fe6; color: #ffffff; border-radius: 0; }
+#mhint .mupd-v { color: #7cc8f2; }
+
+/* ==== the in-game page is laid out in the game's 4:3 picture (about 960 x 720 dp) =============== */
+@media (max-aspect-ratio: 3/2) {
+	#panel.console, body.ingame #panel.console { padding: 24dp 28dp; }
+	#ctitle { font-size: 22dp; }
+	#cheading { font-size: 24dp; letter-spacing: 3dp; }
+	#panel.console .ptab { padding: 0 12dp; margin-left: 4dp; font-size: 14dp; }
+	#cbody { margin: 18dp 0; }
+	#pmain { margin-right: 20dp; }
+	#panel.console #prows .prow, #panel.console #prows.tiles .prow { height: 42dp; padding: 0 28dp 0 18dp; margin-bottom: 6dp; }
+	#panel.console #prows .plabel { width: 168dp; font-size: 17dp; }
+	#panel.console #prows .pvalue, #panel.console .slider-val { font-size: 17dp; }
+	#panel.console #prows .pend { top: 17dp; left: 6dp; }
+	#panel.console #prows .badge { top: 12dp; right: 32dp; }
+	#panel.console #pdesc { height: 120dp; padding-left: 18dp; }
+	#panel.console #pdesc-text { font-size: 14dp; }
+	#paside { width: 214dp; }
+	.acard, .acard.dark { padding: 14dp 16dp; margin-bottom: 12dp; }
+	.cver { font-size: 32dp; }
+	.acard.build .cline { font-size: 13dp; }
+	.cbig { font-size: 18dp; }
+	.csmall { font-size: 13dp; }
+	.cbtn { height: 36dp; line-height: 36dp; }
+	.cbtn.primary { font-size: 15dp; }
+	.cbtn.ghost { height: 32dp; line-height: 28dp; font-size: 13dp; }
+	.cbtn.small { height: 28dp; line-height: 24dp; font-size: 12dp; }
+	#clogo { width: 162dp; height: 34dp; padding: 12dp 26dp; }
+	#panel.console #phints { font-size: 14dp; }
+	#panel.console .hint-text { margin-right: 12dp; }
+	#panel.console .button, #panel.console .pquit { min-width: 70dp; padding: 0 16dp; margin-left: 8dp; font-size: 16dp; }
+	#panel.console .ccard-label { font-size: 14dp; }
+	#panel.console .cicon { font-size: 50dp; line-height: 76dp; }
+	#panel.console .ccard { height: 128dp; }
+}

@@ -1,0 +1,118 @@
+# Jet Set Radio (Europe), MK-5105850 V1.002 (2000-10-19) -- dreamcomp game config.
+# Format: dreamcomp/engine/docs/game-config.md. Measured on the owner's disc; never commit disc data.
+
+[game]
+id = "jetsetradio"
+title = "Jet Set Radio"
+region = "Europe"
+product = "MK-5105850"
+
+[disc]
+# The PAL boot file (1ST_READ.BIN, 341,696 bytes) is only a loader: a 50/60 Hz test and the
+# language menu, then it loads and runs jet.bin (60 Hz) or jet_pal.bin (50 Hz), each a complete
+# Katana program linked at 0x8C010000. This port translates JET.BIN (60 Hz) and boots it directly.
+program = "JET.BIN"
+sha1_1st_read = "66e52a4a6d1589c723a3f3009ad4434501ab6f1a"   # SHA-1 of JET.BIN (3,081,984 bytes)
+
+[binary]
+path = "extracted/fs/1ST_READ.BIN"   # JET.BIN, written under this name by tools/dc.py setup; git-ignored
+load_address = 0x8C010000
+link_address = 0x0C010000
+entry = 0x8C010000
+
+# [[relocations]] and [functions] extra: paste from --suggest-config, with a comment saying how
+# each was found. [hooks]: see dreamcomp docs/HOOKS.md.
+
+# Boot iteration 1 (2026-12-18): `dc.ps1 report --frames 1800 --press start@600,start@900
+# --suggest-config` -- 16,243 untranslated calls, all but one to the Katana exception/interrupt
+# stubs the startup copies below the load address (dreamcomp playbook T1). The run matched each
+# copy byte for byte against the image. Not added yet: copies at 0x8C00E0B8 / 0x8C00EF7C (both
+# from image 0x0C2AF9A0), never called in this run.
+[[relocations]]  # RAM 0x8c000000 reproduces image 0x0c28eae0 for 52 bytes (called 8121 times)
+source = 0x0C28EAE0
+size = 0x34
+dest = 0x8C000000
+
+[[relocations]]  # RAM 0x8c000100 reproduces image 0x0c28ea4c for 60 bytes
+source = 0x0C28EA4C
+size = 0x3C
+dest = 0x8C000100
+
+[[relocations]]  # RAM 0x8c000400 reproduces image 0x0c28ea4c for 60 bytes
+source = 0x0C28EA4C
+size = 0x3C
+dest = 0x8C000400
+
+[[relocations]]  # RAM 0x8c000600 reproduces image 0x0c28ea84 for 96 bytes (called 8121 times)
+source = 0x0C28EA84
+size = 0x60
+dest = 0x8C000600
+
+[functions]
+extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached through a P1 jump)
+         # iteration 2: 3000-frame report after iteration 1 (start@600,start@900); copies at
+         # 0x8C00E138 / 0x8C00E180 / 0x8C00F318 were suggested too but never called
+         0x0C02F86C,  # called 1 time
+         0x0C02FA5E,  # called 1 time
+         0x0C02FA82,  # called 1 time
+         0x0C02FA92,  # called 1 time
+         # iteration 3: 9600-frame report with the jetgrindradio "play" presses (scenario.py)
+         0x0C01BE50,  # called 47 times
+         # iteration 4 (2026-12-21): owner's first windowed session (dc.ps1 run --window, 629 s,
+         # 37,717 frames, 60 Hz, no faults); "in the image ... discovery never reached it"
+         0x0C022274,  # called 494 times
+         0x0C022356,  # called 1 time
+         0x0C02242A,  # called 12 times
+         0x0C022B48,  # called 1 time
+         0x0C036E08,  # called 450 times
+         0x0C036E16,  # called 824 times
+         0x0C036F62,  # called 815 times
+         0x0C29062A,  # called 1 time (0x0C29062A..0x0C29074E: ten close targets in the SDK area,
+         0x0C290634,  #   each called once -- inference: one setup/dispatch path)
+         0x0C2906B6,
+         0x0C2906C8,
+         0x0C2906CC,
+         0x0C2906D8,
+         0x0C290712,
+         0x0C29072E,
+         0x0C290732,
+         0x0C29074E,
+         # iteration 5 (2026-12-21): owner's widescreen session (dc.ps1 run --window, ~170 s,
+         # 4:3/16:9/21:9 switches, no faults); reached as P1 0x8C039xxx, bytes = the image
+         0x0C039D0C,  # called 1 time, from 0x0C030814
+         0x0C039EB6,  # called 1 time (from itself, i.e. a P1 jump; same for the four below)
+         0x0C039EF0,
+         0x0C039F0A,
+         0x0C039F10,
+         0x0C039F16,
+         # iteration 6 (2026-12-21): owner session 6 (112 s, 0 faults) hit 0x8C031D70 from the
+         # same `jsr @r0` at 0x0C030814 as iteration 5: a handler table at 0x8C1769A4 (base from
+         # the literal at 0x0C030878, index r14; 58 words, 42 handlers, read from JET.BIN).
+         # Seeded whole (those not already listed) so the rest are not found one session at a time
+         0x0C02F744, 0x0C02FC2C, 0x0C02FCB8, 0x0C02FDA8, 0x0C02FDEC, 0x0C031CC0,
+         0x0C031D70, 0x0C0321B8, 0x0C032278, 0x0C0322BC, 0x0C032304, 0x0C039BB0,
+         0x0C03A074, 0x0C03A10C, 0x0C03A280, 0x0C03A2C4, 0x0C0E5A04, 0x0C0E5A90,
+         0x0C0E5D94, 0x0C0E5E14, 0x0C0E60E0, 0x0C0E6164, 0x0C0F4068, 0x0C0F4094,
+         0x0C0F40C4, 0x0C0F40D0, 0x0C0F4104, 0x0C0F4138, 0x0C0F413C, 0x0C0F41D4,
+         0x0C0F4468, 0x0C0F44B0, 0x0C0F4560, 0x0C0F45A4, 0x0C0F4798, 0x0C0F4814,
+         0x0C0F4AC0, 0x0C0F4B00, 0x0C0F4BA4, 0x0C0F4C04,
+         # and internal entries reported in that session (from themselves: P1 jumps)
+         0x0C031F46, 0x0C031F5E, 0x0C031FC0,
+         # iteration 7 (2026-12-21): owner session 7 (80 s, 0 faults): one P1 jump, 18 times
+         0x0C038E84,
+         # iteration 8 (2026-12-22): owner session work/play-2026-12-22b.log (0 traps): entries
+         # inside known functions, reached through P1 jumps
+         0x0C049004,  # called 10 times
+         0x0C0C4F0C,  # called 88 times
+         0x0C0C4F1A]  # called 88 times
+
+# The stage map (task 0x21C), the garage's SYSTEM menu (task 0x21D) and the memory card screen (load and save, task 0x21F) are
+# made here: src/jetsetradio.cpp gives them the 4:3 view before they build their first frame
+# (2026-12-22, docs/GAME-INTERNALS.md).
+[hooks]
+0x8C022B04 = "stage_map_open@exit"
+0x8C02836C = "system_menu_open@exit"
+0x8C029000 = "card_screen_open@exit"
+# In-view tests for scenery and objects: given the wide picture's angle (2026-12-22).
+0x8C0C2FC8 = "scenery_view"
+0x8C06DB60 = "object_in_view"
