@@ -749,7 +749,16 @@ std::string MenuUi::rows_rumble() {
 
 std::string MenuUi::rows_timing() {
     std::string s;
-    s += row_radio("fps", "Frame rate", {{"auto", "Auto"}, {"120", "120"}, {"60", "60"}},
+    if (cfg_.port && cfg_.port->draw_tags)  // a 30 fps game: in-between pictures, or not
+        s += row_radio("smooth60", "Frame rate", {{"false", "Original 30"}, {"true", "Smooth 60"}},
+                       draft_.get_bool("smooth60", false) ? "true" : "false",
+                       "<b>Original 30</b> shows the game's own 30 pictures a second, as on the "
+                       "Dreamcast.<br/><br/><b>Smooth 60</b> adds a picture between every two, so "
+                       "movement looks smoother. The game itself runs exactly as before. Controls "
+                       "respond a fraction later, and a small flaw may flash up now and then.",
+                       true);
+    else
+        s += row_radio("fps", "Frame rate", {{"auto", "Auto"}, {"120", "120"}, {"60", "60"}},
                    draft_.get("fps", "auto"),
                    "<b>Auto</b> blends an in-between frame between the game's frames on displays "
                    "of 120 Hz or more.<br/><b>120</b>: always blend.<br/><b>60</b>: only the "
@@ -781,7 +790,27 @@ std::string MenuUi::tab_controls() {
         load_bindings();
     if (ctl_view_ != 0)
         return controls_mappings();
-    return (console_ ? rows_rumble() : std::string()) + controls_cards();
+    return (console_ ? rows_rumble() : std::string()) + rows_camera() + controls_cards();
+}
+
+std::string MenuUi::rows_camera() {
+    if (!cfg_.port || !cfg_.port->camera_stick)
+        return {};
+    std::string s;
+    s += row_onoff("camera_stick", "Camera stick", draft_.get_bool("camera_stick", true),
+                   "The right stick of your controller turns the camera around the character. The "
+                   "game's own camera takes over again shortly after you let go.",
+                   true);
+    s += row_slider("camera_speed", "Camera speed",
+                    std::clamp(draft_.get_int("camera_speed", 50), 10, 100),
+                    "How fast the right stick turns the camera.", true);
+    s += row_onoff("camera_invert_x", "Invert left / right",
+                   draft_.get_bool("camera_invert_x", false),
+                   "Swaps left and right on the camera stick.", true);
+    s += row_onoff("camera_invert_y", "Invert up / down",
+                   draft_.get_bool("camera_invert_y", false),
+                   "Swaps up and down on the camera stick.", true);
+    return s;
 }
 
 std::string MenuUi::controls_cards() {
@@ -1012,6 +1041,21 @@ std::string MenuUi::tab_graphics() {
                             ? " at 16:9; the width follows the window"
                             : ""),
                    true);  // live: the render target is rebuilt at the next vblank
+    s += row_radio("aa", "Anti-aliasing", {{"off", "Off"}, {"edges", "Smooth edges"}},
+                   draft_.get("aa", "off") == "edges" ? "edges" : "off",
+                   "<b>Smooth edges</b> softens the jagged outlines of the 3D scene. It costs very "
+                   "little; small text and drawings get a touch softer too.<br/><br/>A "
+                   "<b>Resolution</b> higher than the window needs smooths the picture better "
+                   "still, on a fast graphics card. This setting then has nothing left to do.",
+                   true);
+    if (cfg_.port && cfg_.port->outline)
+        s += row_radio("outline", "Outlines",
+                       {{"1", "Original"}, {"1.5", "1.5x"}, {"2", "2x"}, {"2.5", "2.5x"}, {"3", "3x"}},
+                       draft_.get("outline", "1"),
+                       "How thick the black outlines around the characters are. High resolutions "
+                       "show them finer than the Dreamcast did; a thicker line brings the bold "
+                       "comic look back.",
+                       true);
     // As in the N64 recomps: the original 4:3 picture, or the view widened to the window.
     if (ws && cfg_.port->fixed_aspects)
         s += row_radio("aspect", "Aspect ratio", fixed_aspect_choices(cfg_.port->max_aspect),
@@ -1533,11 +1577,15 @@ void MenuUi::adjust(const std::string& key, int step) {
     } else if (key == "frame_timing") {
         draft_.set("frame_timing", cycle({{"display", ""}, {"exact", ""}},
                                          draft_.get("frame_timing", "display"), step));
+    } else if (key == "aa") {
+        draft_.set("aa", cycle({{"off", ""}, {"edges", ""}}, draft_.get("aa", "off"), step));
     } else if (key == "latency") {
         draft_.set("latency", cycle({{"standard", ""}, {"low", ""}}, draft_.get("latency", "standard"), step));
     } else if (key == "hud_layout") {
         draft_.set("hud_layout",
                    cycle({{"edges", ""}, {"center", ""}}, draft_.get("hud_layout", "edges"), step));
+    } else if (key == "camera_speed") {
+        draft_.set(key, std::to_string(std::clamp(draft_.get_int(key, 50) + step * 10, 10, 100)));
     } else if (key == "rumble" || key == "volume") {
         const int v = std::clamp(draft_.get_int(key, 100) + step * 10, 0, 100);
         draft_.set(key, std::to_string(v));
@@ -1554,7 +1602,7 @@ void MenuUi::toggle(const std::string& key, int dir) {  // dir: 0 flip, -1 off, 
             draft_.set("texture_pack", want ? (texture_pack_on(saved) ? saved : "") : "off");
         }
     } else {
-        const bool def = key == "hud_fix";
+        const bool def = key == "hud_fix" || key == "camera_stick";
         const bool on = draft_.get_bool(key, def);
         const bool want = dir == 0 ? !on : dir > 0;
         draft_.set(key, want ? "true" : "false");

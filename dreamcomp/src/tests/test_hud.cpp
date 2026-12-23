@@ -334,6 +334,34 @@ int main(int argc, char** argv) {
         CHECK(near(left_x(f, 3), 320.0f - 320.0f * k));
     }
 
+    // A flat piece of a projected model is not HUD; the same piece without the label is. A dimming
+    // quad that covered the 4:3 screen reaches both sides; a narrower one is left alone.
+    {
+        dream::render::Frame f;
+        sprite(f, 100, 100, 200, 200, 1.2f, 0x1234, 4);
+        sprite(f, 100, 300, 200, 400, 1.2f, 0x1234, 4);
+        sprite(f, 58, -100, 610, 590, 1.08f, 0, 4);
+        sprite(f, 200, -100, 400, 590, 1.08f, 0, 4);
+        f.draws.resize(2);
+        f.draws[1].projected = 1;
+        auto& l = f.lists[4];
+        l[0].draw = l[2].draw = l[3].draw = 1;
+        l[2].pcw &= ~0x8u;
+        l[3].pcw &= ~0x8u;
+        f.lists[2] = {l[2], l[3]};
+        PortInfo::HudRule rule;
+        rule.enabled = rule.polygons = true;
+        rule.overlay_z = 1.0f;
+        rule.min_shared = 0xFFFFFFFFu;
+        hud::Stats stats;
+        hud::correct(f, rule, 21.0f / 9.0f, true, true, {}, nullptr, stats);
+        CHECK(near(left_x(f, 0), 100.0f));
+        CHECK(near(left_x(f, 1), 100.0f * (4.0f / 3.0f) / (21.0f / 9.0f)));
+        CHECK(near(f.vertices[8].x, 0.0f) && near(f.vertices[9].x, 640.0f));
+        CHECK(near(f.vertices[12].x, 200.0f) && near(f.vertices[13].x, 400.0f));
+        CHECK(stats.corrected == 1);
+    }
+
     if (g_fail)
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
     else

@@ -60,3 +60,6 @@ install-logs/
 
 # What update.ps1 downloads while it runs
 .update/
+
+# F11 captures hold game memory and textures
+capture-[0-9]*

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0 (2026-12-23)
+
+Notes: [docs/releases/1.1.0.md](docs/releases/1.1.0.md).
+
+- Smooth 60 (Display > Frame rate): a picture added between every two of the game's 30, at the original game speed.
+- Camera on the right stick, with speed and invert settings; L still snaps and sprays.
+- Anti-aliasing (Smooth edges) and adjustable character outlines, 1x to 3x.
+- Fixed in wide pictures: torn pause menu, spray direction arrows off their tiles.
+- Removed the Frame rate choices Auto and 120.
+
 ## 1.0.0 (2026-12-22)
 
 First release. Notes: [docs/releases/1.0.0.md](docs/releases/1.0.0.md).

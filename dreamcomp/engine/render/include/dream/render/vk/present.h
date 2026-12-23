@@ -33,6 +33,9 @@ struct PresentOptions {
     // Shape the picture is shown at; 0 means its own (640x480 -> 4:3). An anamorphic widescreen
     // mode renders a 16:9 view into the 4:3 framebuffer and sets 16/9 here to undo the squeeze.
     float display_aspect = 0.0f;
+    // Smooths jagged edges (FXAA). Without effect where the picture is larger than the window: it
+    // is averaged down there, which does the same and better.
+    bool smooth_edges = false;
 };
 
 inline PresentOptions& present_options() {
@@ -66,6 +69,8 @@ public:
     // Draws the uploaded image, fitted to `target`. Call inside the window's render pass. False
     // when nothing has been uploaded yet, which leaves the cleared background showing.
     bool draw(VkCommandBuffer cmd, VkExtent2D target);
+    // Forgets the images draw_view() was given: call before destroying them, with the GPU idle.
+    void forget_views();
     // Draws an image that already lives on the GPU (the offscreen render target, in
     // SHADER_READ_ONLY layout) instead of the uploaded one: no host round trip (dreamcomp).
     bool draw_view(VkCommandBuffer cmd, VkImageView view, std::uint32_t width,
@@ -87,8 +92,12 @@ public:
 private:
     bool draw_set(VkCommandBuffer cmd, VkDescriptorSet set, std::uint32_t width,
                   std::uint32_t height, VkExtent2D target);
-    VkDescriptorSet ext_set_ = VK_NULL_HANDLE;
-    VkImageView ext_view_ = VK_NULL_HANDLE;
+    // One per image drawn with draw_view (dreamcomp): the picture and the blended one take turns,
+    // and a set must not be rewritten while an earlier present may still be using it.
+    static constexpr unsigned kViews = 2;
+    VkDescriptorSet ext_set_[kViews] = {};
+    VkImageView ext_view_[kViews] = {};
+    unsigned ext_next_ = 0;
     bool ensure_image(std::uint32_t width, std::uint32_t height);
     void destroy_image();
 

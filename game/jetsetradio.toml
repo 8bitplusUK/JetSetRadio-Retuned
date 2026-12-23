@@ -116,3 +116,21 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
 # In-view tests for scenery and objects: given the wide picture's angle (2026-12-22).
 0x8C0C2FC8 = "scenery_view"
 0x8C06DB60 = "object_in_view"
+# Right-stick camera (docs/GAME-INTERNALS.md "The follow camera").
+0x8C01F600 = "camera_follow"
+# The same for player states 3 to 6: rails and walls.
+0x8C01F9A0 = "camera_rail_a"
+0x8C01FBF8 = "camera_rail_b"
+0x8C01FE28 = "camera_rail_c"
+0x8C020048 = "camera_rail_d"
+0x8C01F89C = "camera_snap@entry"
+0x8C0204F8 = "camera_reset@entry"
+0x8C027D30 = "live_pad@entry"
+# Draw tags for `smooth60` (2026-12-22): the task being drawn, from the matrix push / pop around its
+# draw function, and the four library functions that draw one model (model in r4).
+0x8C27A558 = "draw_push@entry"
+0x8C27A400 = "draw_pop@entry"
+0x8C2366C8 = "model_a"
+0x8C23714C = "model_b"
+0x8C2372C8 = "model_c"
+0x8C295AA8 = "model_d"

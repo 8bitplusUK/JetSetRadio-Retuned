@@ -57,12 +57,16 @@
 #include "dream/audio/sink.h"
 #endif
 // Headless builds sleep too (pacing_sleep_until), so <thread> is not the renderer's alone.
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #include <thread>
 #ifdef DREAM_WITH_RENDERER
 #include "dream/render/background.h"
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
 #include "dream/render/interpolate.h"
+#include "dream/runtime/pvr/draw_tags.h"
 #include "dream/render/input_menu.h"
 #include "dream/render/overlay.h"
 #include "dream/render/vk/offscreen.h"
@@ -220,6 +224,7 @@ struct DisplaySync {
 // report line; a stutter shows up as late frames long before it shows in the average speed.
 struct Pacing {
     std::vector<float> intervals_ms;
+    std::vector<float> shown_ms;  // from one picture handed to the display to the next (dreamcomp)
     double overshoot_ms_sum = 0, overshoot_ms_max = 0;
     std::uint64_t sleeps = 0;
     std::chrono::steady_clock::time_point last{};
@@ -288,6 +293,20 @@ struct Pacing {
                     v.size(), sum / static_cast<double>(v.size()), pct(0.5), pct(0.95), pct(0.99),
                     v.back(), late, very_late, sleeps ? overshoot_ms_sum / static_cast<double>(sleeps) : 0.0,
                     overshoot_ms_max, static_cast<unsigned long long>(sleeps));
+        if (shown_ms.size() >= 10) {
+            std::vector<float> a = shown_ms;
+            std::sort(a.begin(), a.end());
+            const auto at = [&a](double q) {
+                return a[std::min(a.size() - 1, static_cast<std::size_t>(q * static_cast<double>(a.size())))];
+            };
+            const auto off = std::count_if(a.begin(), a.end(), [&](float x) { return std::fabs(x - at(0.5)) > 3.0f; });
+            const auto near16 = std::count_if(a.begin(), a.end(), [](float x) { return std::fabs(x - 16.68f) <= 2.0f; });
+            std::printf("pacing: between pictures shown: p1 %.2f p10 %.2f p50 %.2f p90 %.2f p99 %.2f ms; "
+                        "%.1f%% within 2 ms of 1/60 s, %.1f%% more than 3 ms off the usual\n",
+                        at(0.01), at(0.1), at(0.5), at(0.9), at(0.99),
+                        100.0 * static_cast<double>(near16) / static_cast<double>(a.size()),
+                        100.0 * static_cast<double>(off) / static_cast<double>(a.size()));
+        }
         if (input_age_ms.size() >= 10) {
             std::vector<float> a = input_age_ms;
             std::sort(a.begin(), a.end());
@@ -312,6 +331,77 @@ struct Pacing {
     }
 };
 
+// When in a frame to show its picture so that all come evenly (dreamcomp, --inbetween): late enough
+// for nearly every frame to be ready, no later, as waiting costs input latency.
+struct EvenPresent {
+    std::array<float, 128> work{};  // ms from the start of a frame to its picture being ready
+    std::size_t count = 0;
+    double hold_ms = 0;
+    std::chrono::steady_clock::duration next(std::chrono::steady_clock::duration took, double frame_s) {
+        work[count++ % work.size()] = std::chrono::duration<float, std::milli>(took).count();
+        std::array<float, 128> sorted = work;
+        const std::size_t n = std::min(count, work.size()), rank = n - 1 - n / 32;
+        std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(rank),
+                         sorted.begin() + static_cast<std::ptrdiff_t>(n));
+        const double most = std::max(0.0, frame_s * 1000.0 - 1.5);
+        const double want = std::min(static_cast<double>(sorted[rank]) + 0.5, most);
+        // It moves slowly, so that the change itself is not seen as uneven.
+        hold_ms = std::min(most, hold_ms + std::clamp(want - hold_ms, -0.02, 0.25));
+        return std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double, std::milli>(hold_ms));
+    }
+};
+
+// One thread that does one job at a time (dreamcomp): the blend for --inbetween / --interpolate.
+class Worker {
+public:
+    ~Worker() {
+        {
+            std::lock_guard lock(m_);
+            quit_ = true;
+        }
+        cv_.notify_all();
+        if (thread_.joinable())
+            thread_.join();
+    }
+    void start(std::function<void()> job) {
+        wait();
+        {
+            std::lock_guard lock(m_);
+            job_ = std::move(job);
+            busy_ = true;
+        }
+        if (!thread_.joinable())
+            thread_ = std::thread([this] { run(); });
+        cv_.notify_all();
+    }
+    void wait() {
+        std::unique_lock lock(m_);
+        cv_.wait(lock, [this] { return !busy_; });
+    }
+
+private:
+    void run() {
+        std::unique_lock lock(m_);
+        for (;;) {
+            cv_.wait(lock, [this] { return quit_ || busy_; });
+            if (!busy_)
+                return;
+            const auto job = std::move(job_);
+            lock.unlock();
+            job();
+            lock.lock();
+            busy_ = false;
+            cv_.notify_all();
+        }
+    }
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::function<void()> job_;
+    bool busy_ = false, quit_ = false;
+    std::thread thread_;
+};
+
 struct Live {
     Live(dream::mem::DcMemory& memory, const dream::pvr::Core& pvr) : memory_(memory), pvr_(pvr) {}
     Pacing pacing;
@@ -331,7 +421,37 @@ struct Live {
     // window). On the guest thread at a vblank: the device is idled, the old frame is not shown
     // again, and the next render fills the new target.
     // A new scale (dreamcomp: Resolution applied in game) takes the same path.
+    // Switches --inbetween while the game runs (host control set_inbetween, dreamcomp).
+    void apply_inbetween() {
+        if (want_inbetween < 0)
+            return;
+        const bool on = want_inbetween != 0;
+        want_inbetween = -1;
+        if (on == inbetween)
+            return;
+        blender.wait();
+        blend_due = interp_ready = interp_fresh = have_prev = false;
+        if (on) {
+            vkDeviceWaitIdle(window.context().device());
+            presenter.forget_views();
+            interp_off.destroy();
+            if (!interp_off.create(window.context(), offscreen.width(), offscreen.height())) {
+                std::fprintf(stderr, "window: no in-between pictures: %s\n", interp_off.error().c_str());
+                interpolate = false;
+                return;
+            }
+            dream::pvr::draw_tags().record_points();
+            interpolate_before = interpolate;
+            interpolate = true;
+        } else {
+            interpolate = interpolate_before;
+        }
+        inbetween = on;
+        std::printf("window: in-between pictures now %s\n", on ? "on" : "off");
+    }
+
     void retarget() {
+        apply_inbetween();
         const bool new_aspect =
             want_render_aspect > 0.0f && std::fabs(want_render_aspect - render_aspect_) >= 0.005f;
         const bool new_scale = want_scale != 0 && want_scale != scale_;
@@ -346,6 +466,7 @@ struct Live {
         if (w == offscreen.width() && h == offscreen.height())
             return;
         vkDeviceWaitIdle(window.context().device());
+        presenter.forget_views();  // a new image may get the old one's handle
         const bool readback = offscreen.readback;
         offscreen.destroy();
         offscreen.readback = readback;
@@ -358,6 +479,8 @@ struct Live {
             interp_off.destroy();
             interp_off.create(window.context(), w, h);
             interp_ready = false;
+            blender.wait();
+            blend_due = false;
             have_prev = false;
         }
         await_render = true;
@@ -442,10 +565,14 @@ struct Live {
     // The guest has handed the hardware a display list. Draw it, then put the result where the
     // hardware would have put it.
     void render(const std::vector<std::uint32_t>& stream) {
+        // dreamcomp: the draw tags belong to this stream only when they cover it exactly.
+        if (&stream == &pvr_.ta.stream)
+            last_tags.resolve(pvr_.ta.tags);
+        const bool tagged = !last_tags.chunks.empty();
         const dream::fenv::HostScope host_fp;
         last_stream = stream;  // kept so F11 can write the list that drew what is on screen
         decoder.reset();
-        decoder.feed_stream(stream.data(), stream.size());
+        decoder.feed_stream(stream.data(), stream.size(), tagged ? &last_tags : nullptr);
         // The plane the whole frame sits on is not in the stream: the title writes it into the
         // parameter buffer and points a register at it. Without it the screen behind the geometry
         // is whatever the renderer cleared to.
@@ -482,26 +609,32 @@ struct Live {
         // TEXT_CONTROL (0x5F80E4) bits 0-4: the stride-select texture width in 32-texel units.
         renderer.textures().set_stride_width((pvr_.reg_block()[0xE4 / 4] & 0x1Fu) * 32u);
         if (interpolate) {
+            blender.wait();  // a blend nobody waited for still reads the frames
+            blend_due = false;
             interp_ready = false;
-            if (have_prev) {
-                const auto t0 = std::chrono::steady_clock::now();
-                dream::render::BlendStats st;
-                const bool blended = dream::render::blend_frames(prev_frame, frame, interp_opts,
-                                                                 interp_pairs, interp_frame, st);
-                interp_ms += std::chrono::duration<double, std::milli>(
-                                 std::chrono::steady_clock::now() - t0)
-                                 .count();
-                interp_vertices += st.match.vertices_b;
-                interp_matched += st.match.matched_vertices;
-                interp_jumped += st.jumped_strips;
-                if (!blended) {
-                    ++interp_cuts;
-                } else if (interp_off.render(renderer, interp_frame, geometry)) {
-                    interp_ready = true;
-                    ++interp_rendered;
-                }
+            interp_fresh = false;
+            // In-between mode (dreamcomp, --inbetween): only a picture that had two vblanks to
+            // itself has room for one before it; a scene drawn every vblank is left alone.
+            const bool room = !inbetween || guest_frame - last_render_frame >= 2;
+            last_render_frame = guest_frame;
+            // The blend runs on its own thread while the guest goes on (dreamcomp): it only reads
+            // the two frames, which stay put until it has been waited for. The result is drawn when
+            // it is due (finish_blend), from the textures this render is about to put in the cache.
+            std::swap(prev_frame, current_frame);
+            current_frame = frame;
+            if (have_prev && room) {
+                blend_frame_no = guest_frame;
+                blender.start([this] {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    blend_stats = dream::render::BlendStats{};
+                    blend_ok = dream::render::blend_frames(prev_frame, current_frame, interp_opts,
+                                                           interp_pairs, interp_frame, blend_stats);
+                    interp_ms += std::chrono::duration<double, std::milli>(
+                                     std::chrono::steady_clock::now() - t0)
+                                     .count();
+                });
+                blend_due = true;
             }
-            prev_frame = frame;
             have_prev = true;
         }
         await_render = false;
@@ -514,6 +647,81 @@ struct Live {
         }
         write_back();
         ++rendered;
+        log_picture(false);
+    }
+
+    // Takes the blend started by the last render() and draws it. Called when it is about to be shown.
+    void finish_blend() {
+        if (!blend_due)
+            return;
+        blend_due = false;
+        // Called from the vblank hook as well, where the guest's rounding mode is still set.
+        const dream::fenv::HostScope host_fp;
+        const auto t0 = std::chrono::steady_clock::now();
+        blender.wait();
+        const auto t1 = std::chrono::steady_clock::now();
+        interp_wait_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        const dream::render::BlendStats& st = blend_stats;
+        interp_vertices += st.match.vertices_b;
+        interp_matched += st.match.matched_vertices;
+        interp_jumped += st.jumped_strips;
+        // DREAM_INTERP_LOG=1: one line per picture, to choose the limits for a cut.
+        static const bool log = std::getenv("DREAM_INTERP_LOG") != nullptr;
+        if (log)
+            std::printf("blend %llu: %s camera %d turn %.2f travel %.2f median %.1f strange %.3f "
+                        "shadow %.3f\n",
+                        static_cast<unsigned long long>(blend_frame_no),
+                        blend_ok ? "yes" : st.flash ? "flash" : "cut", st.track.camera ? 1 : 0,
+                        st.track.turn, st.track.travel, st.median_motion, st.strange,
+                        st.strange_shadow);
+        if (!blend_ok) {
+            ++(st.flash ? interp_flashes : interp_cuts);
+            return;
+        }
+        if (!interp_off.render(renderer, interp_frame, geometry))
+            return;
+        interp_draw_ms += std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - t1)
+                              .count();
+        interp_ready = true;
+        interp_fresh = true;
+        ++interp_rendered;
+        log_picture(true);
+    }
+
+    // DREAM_PICTURE_LOG=FILE (dreamcomp): a 64x36 thumbnail of every picture, the blended one and
+    // the real one, and one record per vblank saying which was shown, to look for flicker
+    // (tools/flicker.py). Records: 'R' or 'B', guest frame, 64*36*3 bytes; 'P', guest frame, kind.
+    std::FILE* picture_log() {
+        static std::FILE* f = [] {
+            const char* p = std::getenv("DREAM_PICTURE_LOG");
+            return p && *p ? std::fopen(p, "wb") : nullptr;
+        }();
+        return f;
+    }
+    void log_picture(bool blended) {
+        std::FILE* f = picture_log();
+        if (!f)
+            return;
+        const auto put = [&](char kind, const std::uint32_t* px, std::uint32_t w, std::uint32_t h) {
+            if (!px)
+                return;
+            std::fputc(kind, f);
+            const std::uint32_t at = static_cast<std::uint32_t>(guest_frame);
+            std::fwrite(&at, 4, 1, f);
+            for (std::uint32_t ty = 0; ty < 36; ++ty)
+                for (std::uint32_t tx = 0; tx < 64; ++tx) {
+                    std::uint32_t sum[3]{}, n = 0;
+                    for (std::uint32_t y = ty * h / 36; y < (ty + 1) * h / 36; y += 2)
+                        for (std::uint32_t x = tx * w / 64; x < (tx + 1) * w / 64; x += 2, ++n)
+                            for (int k = 0; k < 3; ++k) sum[k] += (px[y * w + x] >> (8 * k)) & 0xFFu;
+                    for (int k = 0; k < 3; ++k) std::fputc(static_cast<int>(sum[k] / std::max(n, 1u)), f);
+                }
+        };
+        if (blended)
+            put('B', interp_off.pixels(), interp_off.width(), interp_off.height());
+        else
+            put('R', offscreen.pixels(), offscreen.width(), offscreen.height());
     }
 
     // True for a buffer the renderer has drawn into at some point. A title alternates between two
@@ -605,6 +813,8 @@ struct Live {
             have_frame = true;
             ++decoded_frames;
         }
+        if (from_renderer)
+            finish_blend();
         if (!have_frame)
             return true;  // nothing displayable yet: the window keeps its cleared background
 
@@ -614,7 +824,7 @@ struct Live {
         // An open overlay owns the keyboard and pads; the game keeps running with them released.
         // A merely visible one (dreamcomp: a notice) leaves them to the game.
         window.set_game_input_blocked(overlay_open());
-        if (interpolate && interp_ready && from_renderer && !offscreen.readback && !show_fps &&
+        if (interpolate && !inbetween && interp_ready && from_renderer && !offscreen.readback && !show_fps &&
             !menu.is_open() && !overlay_up) {
             interp_ready = false;
             std::uint32_t iimage = 0;
@@ -678,6 +888,18 @@ struct Live {
         const bool cpu_overlay = overlay_up && !overlay_px;
         const bool direct =
             from_renderer && !offscreen.readback && !show_fps && !menu.is_open() && !cpu_overlay;
+        // In-between mode: the first vblank of a new picture shows the blended one, the next vblank
+        // the picture itself. One present per vblank as always, so nothing waits or sleeps here.
+        const bool show_between = inbetween && interp_ready && direct;
+        if (show_between)
+            ++interp_presented;
+        if (std::FILE* f = picture_log()) {
+            const std::uint32_t at = static_cast<std::uint32_t>(guest_frame);
+            std::fputc('P', f);
+            std::fwrite(&at, 4, 1, f);
+            std::fputc(show_between ? 'B' : from_renderer ? 'R' : 'V', f);
+        }
+        interp_ready = interp_ready && !inbetween;
         const std::uint32_t* source =
             direct ? nullptr : (from_renderer ? offscreen.pixels() : pixels.data());
         // Composited into the frame as it is handed to the GPU, so it costs no extra copy of the
@@ -739,8 +961,11 @@ struct Live {
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
         if (direct)
-            presenter.draw_view(cmd, offscreen.sampled_view(), offscreen.width(), offscreen.height(),
+        {
+            const auto& pic = show_between ? interp_off : offscreen;
+            presenter.draw_view(cmd, pic.sampled_view(), pic.width(), pic.height(),
                                 window.extent());
+        }
         else
             presenter.draw(cmd, window.extent());
         if (overlay_px)
@@ -748,7 +973,12 @@ struct Live {
         vkCmdEndRenderPass(cmd);
         if (!window.end_frame(image))
             window.recreate_swapchain();
-        last_present = std::chrono::steady_clock::now();
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (last_present.time_since_epoch().count() != 0 && pacing.shown_ms.size() < 2'000'000)
+                pacing.shown_ms.push_back(std::chrono::duration<float, std::milli>(now - last_present).count());
+            last_present = now;
+        }
         ++presented;
         if (window.pressed(dream::render::vk::Control::ToggleFps)) {
             show_fps = !show_fps;
@@ -1006,7 +1236,7 @@ struct Live {
         std::snprintf(name, sizeof name, "screenshot-%03u.ppm", screenshots++);
         screenshot_to(name);
         // DREAM_SHOT_INTERP=1 (dreamcomp): also the interpolated frame drawn before this one.
-        if (interpolate && interp_rendered && std::getenv("DREAM_SHOT_INTERP")) {
+        if (interpolate && interp_fresh && std::getenv("DREAM_SHOT_INTERP")) {
             if (const std::uint32_t* src = interp_off.pixels()) {
                 std::snprintf(name, sizeof name, "screenshot-%03u-interp.ppm", screenshots - 1);
                 if (FILE* f = std::fopen(name, "wb")) {
@@ -1077,6 +1307,9 @@ struct Live {
                 std::fwrite(last_stream.data(), 4, last_stream.size(), f);
                 std::fclose(f);
             }
+            // dreamcomp: which draw each piece came from, when the port labels them.
+            if (last_tags.chunks.size() * 8 == last_stream.size())
+                last_tags.save(std::string(stem) + ".ta.tags");
         }
         if (FILE* f = std::fopen((std::string(stem) + ".vram").c_str(), "wb")) {
             std::fwrite(memory_.vram(), 1, dream::mem::DcMemory::kVramSize, f);
@@ -1130,16 +1363,29 @@ struct Live {
     bool interpolate = false, pace_interpolation = true, have_prev = false, interp_ready = false;
     unsigned scale_ = 1;
     float render_aspect_ = 0.0f, want_render_aspect = 0.0f;
+    int want_inbetween = -1;  // dreamcomp: asked for at run time, -1: nothing asked
+    bool interpolate_before = false;  // what switching --inbetween off goes back to
     unsigned want_scale = 0;  // dreamcomp: a scale asked for at run time, 0: none
     bool await_render = false;
     bool interpolate_only_above_60 = false;
+    bool inbetween = false;  // --inbetween: blended frames on the vblanks a 30 fps game leaves
+    std::uint64_t last_render_frame = 0;
+    bool interp_fresh = false;  // interp_off belongs to the latest render (not after a cut)
     dream::render::vk::Offscreen interp_off;
-    dream::render::Frame prev_frame, interp_frame;
+    dream::render::Frame prev_frame, current_frame, interp_frame;
+    dream::render::BlendStats blend_stats;
+    bool blend_ok = false, blend_due = false;  // a blend was started and not taken yet
+    std::uint64_t blend_frame_no = 0;
     std::vector<dream::render::StripPair> interp_pairs;
     dream::render::BlendOptions interp_opts;
-    std::uint64_t interp_rendered = 0, interp_presented = 0, interp_cuts = 0, interp_jumped = 0,
+    std::uint64_t interp_rendered = 0, interp_presented = 0, interp_cuts = 0, interp_flashes = 0, interp_jumped = 0,
                   interp_vertices = 0, interp_matched = 0;
-    double interp_ms = 0.0;
+    EvenPresent even;
+    double interp_ms = 0.0;       // on the blend thread
+    double interp_wait_ms = 0.0;  // the guest's thread waiting for it
+    double interp_draw_ms = 0.0;  // recording and submitting the blended picture
+    // Last, so that it is gone before anything the blend reads.
+    Worker blender;
     std::uint64_t vram_invalidated = 0;  // textures dropped because the guest rewrote them
     std::chrono::steady_clock::time_point last_present{};
     dream::render::vk::Presenter presenter;
@@ -1156,6 +1402,7 @@ struct Live {
     std::uint32_t target_address = 0;
     std::uint64_t guest_frame = 0;
     std::vector<std::uint32_t> last_stream;
+    dream::render::FrameTags last_tags;
     unsigned screenshots = 0, captures = 0;
     // The on-screen counter. Two numbers, because they answer different questions: how smooth it
     // looks (frames actually presented per second of wall clock) and whether it is keeping up
@@ -1631,6 +1878,8 @@ void usage(const char* argv0, std::FILE* out) {
         "  --interpolate          draw a blended frame between two game frames (needs a display\n"
         "                         above 60 Hz to be seen; docs/INTERPOLATION.md in dreamcomp)\n"
         "  --interpolate-auto     the same, only when the window's display is above 60 Hz\n"
+        "  --inbetween            for a game that draws every second vblank: a blended frame on\n"
+        "                         the vblank between, any display (needs the port's draw tags)\n"
         "  --sync-display         pace at the display's rate when it is within 0.5%% of the\n"
         "                         game's (60 Hz for a 59.94 Hz game: +0.1%% speed, no repeats)\n"
         "  --fps                  start with the on-screen frame-rate counter showing\n"
@@ -1835,6 +2084,7 @@ int main(int argc, char** argv) {
     bool fullscreen = false;              // --fullscreen (dreamcomp); Alt+Enter toggles
     bool interpolate_frames = false;      // --interpolate (dreamcomp): a blended frame between renders
     bool interpolate_auto = false;        // --interpolate-auto: only on displays above 60 Hz
+    bool inbetween = false;  // --inbetween (dreamcomp): 60 pictures from a 30 fps game
     bool sync_display = false;            // --sync-display (dreamcomp): pace at the display's rate
     std::string vmu;                  // --vmu FILE: a 128 KB memory-card image in the standard
                                       // layout, as any Dreamcast tool or emulator writes. Writes
@@ -2063,6 +2313,8 @@ int main(int argc, char** argv) {
             interpolate_frames = true;
         else if (!std::strcmp(argv[i], "--interpolate-auto"))
             interpolate_auto = true;
+        else if (!std::strcmp(argv[i], "--inbetween"))
+            inbetween = true;
         else if (!std::strcmp(argv[i], "--sync-display"))
             sync_display = true;
         else if (!std::strcmp(argv[i], "--scale") && i + 1 < argc)
@@ -2255,6 +2507,14 @@ int main(int argc, char** argv) {
             if (FILE* f = std::fopen(name, "wb")) {
                 std::fwrite(stream.data(), 4, stream.size(), f);
                 std::fclose(f);
+#ifdef DREAM_WITH_RENDERER
+                // dreamcomp: the draws beside it (NAME.tags), when a port tags them.
+                if (pvr.ta.tags.size() * 8 == stream.size() && !stream.empty()) {
+                    dream::render::FrameTags tags;
+                    tags.resolve(pvr.ta.tags);
+                    tags.save(std::string(name) + ".tags");
+                }
+#endif
                 // The frame number as well as the render index: a visual fault is noticed at a
                 // moment in the run, and without it there is no way to say which capture is the
                 // screen being looked at.
@@ -2475,7 +2735,15 @@ int main(int argc, char** argv) {
     };
     sys.memory.map_mmio(dream::maple::Bus::kBase, dream::maple::Bus::kEnd, &maple);
     // Scripted controller presses (--press start@120,a@300): each is held for 8 frames.
-    std::vector<std::pair<std::uint64_t, std::uint16_t>> scripted;
+    // NAME@FRAME+COUNT holds for COUNT frames. Also the triggers (l r), the stick (su sd sl sr) and
+    // the host's right stick (cu cd cl cr, host_ext.h camera_stick), all pushed fully.
+    struct Scripted {
+        std::uint64_t from, to;
+        std::uint16_t bit;
+        char analogue[3];
+    };
+    std::vector<Scripted> scripted;
+    bool scripted_held = false;
     {
         static const struct {
             const char* name;
@@ -2495,10 +2763,19 @@ int main(int argc, char** argv) {
             if (at == std::string::npos)
                 continue;
             const std::string name = one.substr(0, at);
-            const std::uint64_t frame = std::strtoull(one.c_str() + at + 1, nullptr, 0);
+            char* after = nullptr;
+            const std::uint64_t frame = std::strtoull(one.c_str() + at + 1, &after, 0);
+            const std::uint64_t held =
+                after && *after == '+' ? std::strtoull(after + 1, nullptr, 0) : 8;
             for (const auto& n : kNames)
                 if (name == n.name)
-                    scripted.push_back({frame, n.bit});
+                    scripted.push_back({frame, frame + held, n.bit, ""});
+            for (const char* n : {"l", "r", "su", "sd", "sl", "sr", "cu", "cd", "cl", "cr"})
+                if (name == n) {
+                    Scripted s{frame, frame + held, 0, ""};
+                    std::strncpy(s.analogue, n, 2);
+                    scripted.push_back(s);
+                }
         }
     }
     sys.spg.on_vblank_out = [&] {
@@ -2506,10 +2783,30 @@ int main(int argc, char** argv) {
         if (!scripted.empty()) {
             const std::uint64_t f = sys.spg.frames();
             std::uint16_t held = 0;
-            for (const auto& [start, bit] : scripted)
-                if (f >= start && f < start + 8)
-                    held |= bit;
-            pad_ptr->state.buttons = static_cast<std::uint16_t>(0xFFFFu & ~held);
+            dream::maple::ControllerState pad;
+            dream::host::CameraStick camera;
+            scripted_held = false;
+            for (const auto& s : scripted) {
+                if (f < s.from || f >= s.to)
+                    continue;
+                scripted_held = true;
+                held |= s.bit;
+                if (s.analogue[0] == 'l')
+                    pad.ltrigger = 0xFF;
+                else if (s.analogue[0] == 'r')
+                    pad.rtrigger = 0xFF;
+                else if (s.analogue[0]) {
+                    const char way = s.analogue[1];
+                    const bool x = way == 'l' || way == 'r', low = way == 'l' || way == 'u';
+                    if (s.analogue[0] == 's')
+                        (x ? pad.joy_x : pad.joy_y) = low ? 0x00 : 0xFF;
+                    else
+                        (x ? camera.x : camera.y) = low ? -1.0f : 1.0f;
+                }
+            }
+            pad.buttons = static_cast<std::uint16_t>(0xFFFFu & ~held);
+            pad_ptr->state = pad;
+            dream::host::camera_stick() = camera;
         }
         maple.vblank();
     };
@@ -2521,8 +2818,11 @@ int main(int argc, char** argv) {
     if (window_mode) {
         live = std::make_unique<Live>(sys.memory, pvr);
         live->writeback = writeback;
-        live->interpolate = interpolate_frames || interpolate_auto;
-        live->interpolate_only_above_60 = interpolate_auto && !interpolate_frames;
+        if (inbetween || std::getenv("DREAM_DRAW_TAGS"))
+            dream::pvr::draw_tags().enable();
+        live->inbetween = inbetween;
+        live->interpolate = interpolate_frames || interpolate_auto || inbetween;
+        live->interpolate_only_above_60 = interpolate_auto && !interpolate_frames && !inbetween;
         live->pace_interpolation = !unthrottled;
         live->sync.enabled = sync_display;
         auto env_ms = [](const char* name, std::chrono::nanoseconds& out) {
@@ -2614,6 +2914,7 @@ int main(int argc, char** argv) {
                 return e.height ? static_cast<float>(e.width) / static_cast<float>(e.height) : 0.0f;
             };
             hc.set_render_aspect = [lp](float a) { lp->want_render_aspect = a; };
+            hc.set_inbetween = [lp](bool on) { lp->want_inbetween = on ? 1 : 0; };
             hc.set_render_scale = [lp](unsigned sc) { lp->want_scale = std::clamp(sc, 1u, 8u); };
             hc.bindings_path = [lp] { return lp->bindings_path; };
             hc.reload_bindings = [lp] { lp->load_bindings(); };
@@ -2657,6 +2958,7 @@ int main(int argc, char** argv) {
                                  due = std::chrono::steady_clock::time_point{}]() mutable {
             if (previous_vblank)
                 previous_vblank();
+            live->finish_blend();  // part of this frame's work, so counted before the wait below
             const auto vblank_at = std::chrono::steady_clock::now();
             auto& sync = live->sync;
             if (live->pacing.input_read.time_since_epoch().count() != 0 &&
@@ -2677,6 +2979,18 @@ int main(int argc, char** argv) {
                 // the one before it while that still waits for its flip).
                 else
                     precise_sleep_until(aim);
+            }
+            // In-between mode (dreamcomp): a frame with a new picture takes several times as long as
+            // the one after it, so showing each as soon as it is ready would space the pictures
+            // long, short, long. All are shown the same time after their frame began instead.
+            else if (live->inbetween && !unthrottled && due.time_since_epoch().count() != 0) {
+                const auto shown = live->even.next(vblank_at - due, frame_s);
+                static const bool off = [] {
+                    const char* e = std::getenv("DREAM_EVEN_PRESENT");
+                    return e && *e == '0';
+                }();
+                if (!off && due + shown > vblank_at)
+                    precise_sleep_until(due + shown);
             }
             live->pacing.presenting();
             if (!live->present(sys.spg.frames(), sys.ctx.cycles))
@@ -2730,8 +3044,11 @@ int main(int argc, char** argv) {
                     throw StopRun{"the window was closed"};
                 // Scripted presses win while they are held, so --press still works with a window
                 // open.
-                if (scripted.empty() || pad_ptr->state.buttons == 0xFFFFu)
+                if (!scripted_held) {
                     live->read_controls(pad_ptr->state, 0);
+                    auto& stick = dream::host::camera_stick();
+                    live->window.right_stick(stick.x, stick.y);
+                }
                 sync_ports(live->window.players());
                 for (unsigned port = 1; port < port_pads.size(); ++port)
                     if (port_pads[port])
@@ -2747,7 +3064,7 @@ int main(int argc, char** argv) {
             // Display sync: the clock's rate.
             sync.factor = 1.0;
             bool phased = false;
-            if (sync.enabled && !live->interpolate && sync.guest_frame_s > 0) {
+            if (sync.enabled && (!live->interpolate || live->inbetween) && sync.guest_frame_s > 0) {
                 std::chrono::steady_clock::time_point vb;
                 std::chrono::nanoseconds period{};
                 if (live->window.vblank_grid(vb, period) && period.count() > 0) {
@@ -3272,17 +3589,22 @@ int main(int argc, char** argv) {
                 r.replace_failed, r.load_ms, r.dumped, r.dump_ms);
         if (live->interpolate)
             std::printf(
-                "interpolation: %llu blended frames drawn, %llu presented, %llu camera cuts; "
+                "interpolation: %llu blended frames drawn, %llu presented, %llu camera cuts, %llu would have flashed; "
                 "%.1f%% of vertices paired, %llu strips not blended (implausible jump); "
-                "%.2f ms per blend\n",
+                "%.2f ms per blend on its own thread; the game waited %.2f ms for it and took "
+                "%.2f ms to draw it\n",
                 static_cast<unsigned long long>(live->interp_rendered),
                 static_cast<unsigned long long>(live->interp_presented),
                 static_cast<unsigned long long>(live->interp_cuts),
+                static_cast<unsigned long long>(live->interp_flashes),
                 live->interp_vertices ? 100.0 * static_cast<double>(live->interp_matched) /
                                             static_cast<double>(live->interp_vertices)
                                       : 0.0,
                 static_cast<unsigned long long>(live->interp_jumped),
-                live->interp_rendered ? live->interp_ms / static_cast<double>(live->rendered) : 0.0);
+                live->interp_rendered ? live->interp_ms / static_cast<double>(live->rendered) : 0.0,
+                live->interp_rendered ? live->interp_wait_ms / static_cast<double>(live->rendered) : 0.0,
+                live->interp_rendered ? live->interp_draw_ms / static_cast<double>(live->interp_rendered)
+                                      : 0.0);
         live->pacing.report();
         live->sync.report();
         std::printf("textures: %u decoded in %.1f ms, uploads recorded in %.1f ms, %llu dropped "

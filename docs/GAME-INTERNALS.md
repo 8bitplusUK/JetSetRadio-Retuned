@@ -51,6 +51,7 @@ Facts about the game, measured by this port, with how each was found.
 | HUD depth | flat polygons at 1/w >= 1.0 (bars, points, timer 3.3-5.1; dialogue 3.33 / 5.08; title logo and PRESS START exactly 1.0). Rule: `polygons`, `overlay_z 1.0`, `min_shared` off |
 | Title opening | logo, TM and copyright are a 3D model in front of the camera (1/w ~0.97-1.17, not flat): widened by the projection, not the HUD rule |
 | Not HUD | loading screen "NOW LOADING": flat 3D polygons at one 1/w (0.0118); with the shared-depth test on, they were squeezed twice |
+| Pause menu | task `0x1E`, made by `0x8C033728`: models that face the camera, so flat at 1/w 1.10-1.43 like the HUD, but the widened projection (centre 350, D 500) already narrows them. The HUD rule squeezed them a second time, each piece towards its own edge (owner, 2026-12-22). Pieces drawn by the four model functions are now labelled `projected` and are never HUD; the dimming quad behind the menu is carried to the picture's edges (it ended short at 21:9). 27 demo pictures identical before and after. The spray direction arrows had the same fault: exactly flat arrow halves squeezed again, their slightly turning tile not (owner's F11 capture: arrow 242-297 on tile 240-299 as drawn, 262-303 after the old rule, 242-297 after the new one) |
 | Override | graffiti notice: one full-screen quad, texture 0x480b5c00, 1/w 0.2: `game/hud_overrides.ini`, centred 4:3 |
 | Override | text band y 200-480 (mission intro lines and dialogue), any texture, HUD depth only (`hud=1`, 2026-12-22), centred: fonts load at a different address per mission (0x500dfb04 tutorial, 0x50067a10 a Love Shockers mission: owner's F11 captures). Dialogue: typed letter by letter, a short line's centre sat in the left third, so the automatic anchor moved it from the left edge to the centre mid-line (owner 2026-12-21). Checked at 21:9 every 10 frames while typing |
 | Front-end screens | LOAD / VM select, stage map, garage and character select draw their art as flat polygons at small depths (1/w ~0.002-0.023) through the 3D projection: the widescreen projection already gives them their shape. Screen-wide 4:3 overrides on them (tried 2026-12-21) squashed the LOAD menu and, through a shared text texture (0x500a5c00), boxed the garage's full-width panels into 4:3: removed. Owner's VMU reaches the garage in a scripted run: `--press start@2250,start@2500,a@2700,a@3000,a@3300` (RTC seed 1000000, a copy of the VMU), garage at guest frame ~3850 |
@@ -66,5 +67,79 @@ Facts about the game, measured by this port, with how each was found.
 
 The game draws 30 pictures a second on a 60 Hz signal: the owner's 80.7 s session (2026-12-22b) had
 4851 vblanks, 2364 renders and 2365 frame swaps. The menu's Frame rate "60" means interpolation off,
-not 60 drawn frames. Whether game logic also steps at 30 Hz, and how it is timed, is not known yet;
-a real 60 fps mode needs that first.
+not 60 drawn frames.
+
+**Logic is tied to the picture** (measured 2026-12-22). The main loop `0x8C01408E` does one step
+`0x8C0143C4` per picture: pads `0x8C0B2DE0`, update pass `0x8C0B3018`, draw pass `0x8C0B34D0`; then it
+waits two vblanks (`njInitSystem(mode, 0, 2)` at `0x8C0141C0`; count - 1 at `0x8C32F2E0`). With the
+wait forced to one vblank the demo's camera reaches the same places at the same step numbers in
+half the time: double speed. The draw pass is not pure either: it writes about 1.4 MB, and running
+it twice changed the demo's camera from step 1616. So 60 pictures are made by blending.
+
+**Setting `smooth60`** (default off; menu: Display, Frame rate, "Smooth 60"; dreamcomp `docs/INTERPOLATION.md`). Hooks:
+
+| Address | What |
+|---|---|
+| `0x8C27A558` / `0x8C27A400` | matrix push / pop around each task's draw function in the tree walk `0x8C0B3614` (task in r11; three call sites = three draw variants) |
+| `0x8C2366C8`, `0x8C2372C8` | draw one model (r4: +0 vertex chunks, +4 strip chunks); transformed vertices in the buffer at `*0x8C32FA20`, 16 bytes a slot: x, y, 1/z, shade |
+| `0x8C23714C`, `0x8C295AA8` | the same, 32 bytes a slot: flag, x, y, 1/z, ... |
+
+A character's parts share slots at the joints. Measured: 99.6-100 % of vertices tracked in five
+scenes; display lists byte-identical with the setting on and off (7600 frames of play, 9000 of
+demos); 1.0x speed, 0 audio underruns. Slowest 1 % of vblanks: 16 ms of work instead of 9.
+Not checked: a real 60 Hz display (the session was remote, 32 Hz), skating under a player's
+control, graffiti, other stages.
+
+## Outlines (2026-12-23)
+
+A cel-shaded body part (Ninja chunk model: vertex chunk type 0x29, position + normal) carries its
+outline in the same model: strips with flag bit 0 (not lit), untextured (0x40) or textured (0x41),
+on vertices of their own, 0.05 to 0.105 units off the body along their normals (cosine -0.97 to
+-1.0: they point inwards). That is about one console pixel for the player in play.
+
+**Setting `outline`** (1 to 3, default 1 = nothing touched; menu: Display, Outlines; `Outlines` in
+`src/jetsetradio.cpp`): hooks on the four model functions move the shell further out while the
+model is drawn and put it back after. Corners at joints belong to the part drawn before; they are
+found through the slot numbers. Checked at 3x against 1x: 182-185 outline strips moved a picture, no
+other strip changed except one or two more or fewer drawn; blending with `smooth60` unchanged.
+Not affected: lines drawn in textures (buildings, vehicles). Not looked at closely: pedestrians,
+rivals, police.
+
+## The follow camera (2026-12-22)
+
+Task `0x8C01DCFC` (r4 camera task, player at +0x18). Per step: event camera (+0x10C), else by the
+player's state (+0x80), then the result goes to the main camera `0x8C2EB1D0` through `0x8C02063C`.
+
+| Address | What |
+|---|---|
+| camera +0x88 / +0xA0 | wanted eye / look point; +0x7C / +0x94 follow them by 0.3 a step (`0x8C020278`) |
+| camera +0xC4, +0xD0 | angle the player's stick is read against (inferred: skating turns with it); extra height, 0-30 |
+| `0x8C01E4E0` | main step: easing, routine for the player's state, wall rays `0x8C01E358` / `0x8C01E3DC` |
+| `0x8C01F600` | state 0, normal: keeps the eye's direction from the player, distance held in 30-43, eye 18 and look point 14 above the feet. The camera only trails; it never turns behind by itself |
+| `0x8C01F9A0`, `0x8C01FBF8`, `0x8C01FE28`, `0x8C020048` | states 3 (seen briefly before 6 and on its own), 4 and 6 (grinding, seen in the demos), 5 (not seen). All alike: the eye eases towards an angle fixed to the rail, around the look point |
+| `0x8C01EC3C`, `0x8C01F108` | state 2 (inferred: graffiti); states 8 and 9 |
+| `0x8C01F89C` | the L snap behind the player, asked for by player +0x84 |
+| `0x8C0204F8` | places the camera anew |
+| `0x8C027D30` | copies the pad to a player's input object; demos do not call it |
+
+**Right stick** (`src/jetsetradio.cpp`, settings `camera_*`): hooks on `0x8C01F600` turn the eye's
+direction on the way in and raise or lower the eye on the way out, before the easing and wall rays.
+Held 1.5 s of skating after release, for as long as the player stands still; then the game's own
+trailing takes over and the height eases back. The snap and the reset clear it. Only while the pad
+feeds the player.
+
+**On rails** (states 3-6, 2026-12-22) the turn is an offset on top: each step the routine gets its own
+eye back (plus the platform's motion, player +0x820, added by `0x8C01E1FC`) and its own distance
+(camera +0xBC, which the game measures from the eye shown: without that a lowered camera drifted from
+30 to 96 units away). After release the offset holds 1.5 s, then eases to nothing, at most 5 degrees a
+step. Off the rail the normal follow goes on from the direction shown. `JSR_CAMERA_DEMO=1` lets the
+stick work in demos, for tests. Checked in four demo grinds by `JSR_CAMERA_LOG`: the game's own eye
+equals the untouched run to 0.01, stick idle = 6,562 follow steps identical to the build before. The
+demos show another camera, so the turned picture itself was not seen: owner check.
+
+Checked with scripted input and `JSR_CAMERA_LOG=1`: full circle at 150 degrees a second (speed
+50 %), eye 8 to 41 units above the feet, wall, L during a turn, 4:3 / 21:9 with `smooth60`; with the
+stick centred the display lists equal the build before it (10 compared). Skating forward the camera
+is behind again within 1.5 s; skating straight at the camera it stays in front, as in the original.
+Owner played with a pad: camera, L and graffiti good (2026-12-22). Not checked: state 5, every stage.
+The first street's GAME OVER on leaving the area is the game's own.

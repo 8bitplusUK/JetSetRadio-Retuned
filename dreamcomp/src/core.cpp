@@ -29,6 +29,7 @@
 
 #include "dream/render/display_list.h"
 #include "dream/runtime/host_ext.h"
+#include "dream/runtime/pvr/draw_tags.h"
 #include "dream/runtime/system.h"
 #include "dreamcomp/port.h"
 #include "dreamcomp/hud.h"
@@ -358,8 +359,8 @@ public:
             const std::string key = kv.substr(0, eq);
             if (eq != std::string::npos &&
                 (key == "texture_pack" || key == "dump_textures" || key == "aspect" ||
-                 key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" ||
-                 key == "fps" || key == "frame_timing" || key == "latency" ||
+                 key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" || key == "aa" ||
+                 key == "fps" || key == "smooth60" || key == "frame_timing" || key == "latency" ||
                  key == "online" || key == "online_dns"))  // online: decides --bba below
                 g_settings.set(key, kv.substr(eq + 1));
         }
@@ -390,7 +391,14 @@ public:
             args.push_back("--fullscreen");
         // Frame rate (docs/INTERPOLATION.md): auto blends a frame between game frames on displays
         // above 60 Hz; 120 forces it; 60 is the game's own rate only.
-        if (!has_flag(args, "--interpolate") && !has_flag(args, "--interpolate-auto")) {
+        // The labels are also what tells 3D art from HUD pieces (hud::correct), so they are always
+        // on; the vertex lists only blending needs come with --inbetween.
+        if (g_port->draw_tags)
+            dream::pvr::draw_tags().enable(/*with_points=*/false);
+        if (g_port->draw_tags && g_settings.get_bool("smooth60", false)) {
+            if (!has_flag(args, "--inbetween"))
+                args.push_back("--inbetween");
+        } else if (!has_flag(args, "--interpolate") && !has_flag(args, "--interpolate-auto")) {
             const std::string fps = g_settings.get("fps", "auto");
             if (fps == "auto")
                 args.push_back("--interpolate-auto");
@@ -905,6 +913,8 @@ public:
         // Resolution: the render target is rebuilt at the next vblank (no restart).
         if (hc.set_render_scale)
             hc.set_render_scale(static_cast<unsigned>(std::clamp(g_settings.get_int("scale", 2), 1, 8)));
+        if (g_port->draw_tags && hc.set_inbetween)
+            hc.set_inbetween(g_settings.get_bool("smooth60", false));
         if (hc.set_fullscreen && hc.fullscreen &&
             hc.fullscreen() != g_settings.get_bool("fullscreen", false))
             hc.set_fullscreen(g_settings.get_bool("fullscreen", false));
@@ -936,6 +946,7 @@ private:
     static void apply_presentation() {
 #ifdef DREAMCOMP_HAS_PRESENTER
         auto& o = dream::render::vk::present_options();
+        o.smooth_edges = g_settings.get("aa", "off") == "edges";
         // Never stretched or cropped: the picture keeps its shape and the rest of the window is
         // black (with Expanded the shapes match, so there are no bars).
         o.fit = dream::render::vk::PresentOptions::Fit::Letterbox;

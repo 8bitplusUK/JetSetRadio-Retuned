@@ -79,6 +79,11 @@ are projected individually and land at distinct depths. Measured on Soulcalibur 
 (0.113-0.207) plus an overlay layer at 2000; particle sprites reach 0.41, so a plain depth
 threshold would misfire, but every particle was a singleton.
 
+A port that labels its draws (`PortInfo::draw_tags`) marks models with `begin(key, /*projected=*/true)`.
+Such a piece is never HUD, however flat: the widened projection already gave it its shape (Jet Set
+Radio's pause menu, 2026-12-22). An untextured see-through model in front of everything that covered
+the 4:3 screen (the dimming behind a menu) is carried to the picture's edges.
+
 Soulcalibur sets `polygons = true` and `overlay_z = 1.0` (2026-10-06). Character select draws its
 portraits and frames as flat type-4 polygons at 1/w 0.5 and 0.7 (shared), with the selected
 portrait at 3 and its frame at 5.01 (each alone); with sprites only they stayed stretched and the

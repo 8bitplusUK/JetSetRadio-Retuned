@@ -16,6 +16,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace dream::render {
@@ -57,6 +59,9 @@ struct Polygon {
     // user-tile-clip parameter's tiles, 32 pixels each, inclusive. Mode 2 draws only inside it,
     // mode 3 only outside (Flycast tileclip / drawer SetTileClip).
     std::uint16_t clip_x0 = 0, clip_y0 = 0, clip_x1 = 1280, clip_y1 = 480;
+    // The game object that drew it (dreamcomp, runtime pvr/draw_tags.h); 0 = not known.
+    std::uint32_t tag = 0;
+    std::uint32_t draw = 0;  // which draw of this frame, an index into Frame::draws; 0 = none
 };
 
 // A modifier volume triangle (shadows and volume effects). These are not strips: each is three
@@ -68,15 +73,42 @@ struct ModifierTriangle {
                                // hardware's volume instructions apply to
     bool volume_last = false;  // the header's PCW Volume bit: last polygon of a volume (Flycast)
     bool translucent = false;  // from the translucent modifier list (not drawn, as in Flycast)
+    std::uint32_t tag = 0, draw = 0;  // as Polygon::tag and ::draw (dreamcomp)
 };
 
 // Everything one render needs.
+// One draw of a model (dreamcomp, runtime pvr/draw_tags.h): its key, and where its transformed
+// vertices are in `points`, when the port hands them over.
+struct ModelDraw {
+    std::uint32_t tag = 0, first = 0, count = 0;
+    std::uint32_t projected = 0;  // 1: through the game's 3D projection
+};
+struct ModelPoint {
+    float x = 0, y = 0, z = 0;
+};
+
+// What the runtime knows about the draws of one display list.
+struct FrameTags {
+    std::vector<std::uint32_t> chunks;  // per 32-byte chunk: an index into `draws`; 0 = none
+    std::vector<ModelDraw> draws;       // [0] is "none"
+    std::vector<ModelPoint> points;
+    // Looks the labels of a stream (pvr::Ta::tags) up while the runtime still has them.
+    void resolve(const std::vector<std::uint32_t>& labels);
+    bool save(const std::string& path) const;
+    bool load(const std::string& path);
+};
+
+struct Coverage;  // interpolate.h
 struct Frame {
     std::vector<Vertex> vertices;
     std::array<std::vector<Polygon>, kListCount> lists;
     std::vector<ModifierTriangle> modifiers;
+    std::vector<ModelDraw> draws;  // with draw tags
+    std::vector<ModelPoint> points;
     // The depth range the frame actually uses, for the projection the backend sets up.
     float min_z = 0, max_z = 0;
+    // What is seen where, worked out when a blended picture is checked against this one.
+    mutable std::shared_ptr<const Coverage> coverage;
     // Diagnostics, and what the headless tests assert on.
     std::uint32_t strips = 0, sprites = 0, dropped_vertices = 0, unknown_parameters = 0;
 
@@ -106,7 +138,9 @@ public:
     void reset();
     void feed(const std::uint32_t words[8]);
     // Convenience for a buffered stream (pvr::Core keeps one).
-    void feed_stream(const std::uint32_t* words, std::size_t count);
+    // `tags`, when given, says which draw each 32-byte chunk belongs to.
+    void feed_stream(const std::uint32_t* words, std::size_t count,
+                     const FrameTags* tags = nullptr);
 
     const Frame& frame() const noexcept { return frame_; }
     Frame& frame() noexcept { return frame_; }
@@ -129,6 +163,8 @@ private:
     Frame frame_;
     unsigned list_ = kListCount;  // kListCount: no list open
     Polygon current_{};           // the strip being built
+    std::uint32_t tag_ = 0;       // draw of the chunk being fed
+    std::uint32_t strip_tag_ = 0; // draw of the strip's first vertex
     // A polygon header stays in force until another header or the end of the list: one header can
     // be followed by several strips, each closed by an end-of-strip flag.
     bool header_active_ = false;

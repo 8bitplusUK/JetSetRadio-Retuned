@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(jetsetradio_recomp VERSION 1.0.0 LANGUAGES C CXX)
+project(jetsetradio_recomp VERSION 1.1.0 LANGUAGES C CXX)
 
 # Jet Set Radio (Dreamcast, PAL) as a native PC port, built with dreamcomp.
 # dreamcomp is the `dreamcomp/` folder in the release kit; a local checkout elsewhere can be used

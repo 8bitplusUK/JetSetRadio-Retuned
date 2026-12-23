@@ -2,8 +2,8 @@
 
 Brought to you by **8bitplus** ([www.8bitplus.co.uk](https://www.8bitplus.co.uk)).
 
-**Version 1.0.0**: first release. See [CHANGELOG.md](CHANGELOG.md) and
-[the release notes](docs/releases/1.0.0.md).
+**Version 1.1.0**: Smooth 60, right-stick camera, anti-aliasing, outlines. See [CHANGELOG.md](CHANGELOG.md) and
+[the release notes](docs/releases/1.1.0.md).
 
 A static recompilation of the Sega Dreamcast game *Jet Set Radio* (Europe, MK-5105850) to a native
 Windows program, built with [dreamcomp](dreamcomp/README.md) on
@@ -17,8 +17,11 @@ machine. Nothing from the disc leaves your computer or goes into this repository
 
 ## Features
 
-- Plays at the original speed, with music and sound effects. As on the Dreamcast, the game draws 30
-  pictures a second (on a 60 Hz signal).
+- Plays at the original speed, with music and sound effects.
+- **Smooth 60** (off by default): the game draws 30 pictures a second, as on the Dreamcast; this adds one
+  between every two, for smoother movement at the same game speed.
+- **Camera on the right stick**, with speed and invert settings. **L** still snaps the camera behind you.
+- Anti-aliasing, and character outlines up to 3 times as thick for high resolutions.
 - Widescreen at 4:3, 16:10, 16:9 or 21:9 (16:9 by default), with the HUD kept in proportion and
   scenery drawn out to the edges of the picture.
 - Resolution up to 8x the console's.
@@ -111,21 +114,14 @@ the Updates card.
 - The load and save screens, the garage's SYSTEM menu and the stage map stay 4:3 in the middle of a
   wide picture.
 - In widescreen, the last letters of "NOW LOADING" can appear late while it slides in.
-- The menu's **Frame rate** choices Auto and 120 blend extra pictures in between the game's own. They
-  can tear the edges of moving characters, so the default is 60, which adds none.
-- See [the release notes](docs/releases/1.0.0.md) for what has and has not been tested.
+- With **Smooth 60**, a small flaw may flash up now and then. **Original 30** shows only the game's own
+  pictures.
+- See [the release notes](docs/releases/1.1.0.md) for what has and has not been tested.
 
 ## Roadmap
 
-The next two major milestones, in the order they will be looked at:
-
-1. **True 60 fps rendering.** The game draws 30 pictures a second, as on the Dreamcast. The aim is
-   for it to draw 60 real ones, with the game itself still running at its original speed. The first
-   step is to find out how the game times its movement, animation and graffiti inputs.
-2. **Right-stick camera control.** Turning the camera with the right analogue stick of a modern
-   controller. (The Dreamcast pad has only one stick, which steers the character.)
-
-Both are investigations at this stage: neither is in 1.0.0, and neither has a date.
+The two milestones named in 1.0.0, smoother movement and camera control on the right stick, are in 1.1.0.
+Next: checking the later stages, and removing the last flaws of Smooth 60.
 
 ## Credits
 

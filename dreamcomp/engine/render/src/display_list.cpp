@@ -116,7 +116,10 @@ bool vertex_is_64(u32 pcw) {
 }  // namespace
 
 void Frame::clear() {
+    draws.clear();
+    points.clear();
     vertices.clear();
+    coverage.reset();
     for (auto& l : lists) l.clear();
     modifiers.clear();
     min_z = 0;
@@ -160,8 +163,19 @@ void DisplayList::note_z(float z) noexcept {
     frame_.max_z = std::max(frame_.max_z, z);
 }
 
-void DisplayList::feed_stream(const std::uint32_t* words, std::size_t count) {
-    for (std::size_t i = 0; i + 8 <= count; i += 8) feed(words + i);
+void DisplayList::feed_stream(const std::uint32_t* words, std::size_t count,
+                              const FrameTags* tags) {
+    if (tags && tags->chunks.size() * 8 != count)
+        tags = nullptr;
+    if (tags) {
+        frame_.draws = tags->draws;
+        frame_.points = tags->points;
+    }
+    for (std::size_t i = 0; i + 8 <= count; i += 8) {
+        tag_ = tags ? tags->chunks[i / 8] : 0;
+        feed(words + i);
+    }
+    tag_ = 0;
 }
 
 void DisplayList::feed(const std::uint32_t w[8]) {
@@ -375,6 +389,8 @@ void DisplayList::handle_vertex(const std::uint32_t w[8], bool have_second_half,
             break;
     }
 
+    if (current_.count == 0)
+        strip_tag_ = tag_;  // one header can serve strips of several objects
     frame_.vertices.push_back(v);
     ++current_.count;
     if (pcw_end_of_strip(w[0]))
@@ -443,6 +459,8 @@ void DisplayList::handle_sprite_vertex(const std::uint32_t a[8], const std::uint
         frame_.vertices.push_back(v);
     }
     ++frame_.sprites;
+    current_.draw = tag_;
+    current_.tag = tag_ < frame_.draws.size() ? frame_.draws[tag_].tag : 0;
     if (list_ < kListCount)
         frame_.lists[list_].push_back(current_);
     // Each sprite is its own quad; the header stays active for the next one.
@@ -457,6 +475,8 @@ void DisplayList::handle_modifier_vertex(const std::uint32_t a[8], const std::ui
     t.header = modifier_headers_;
     t.volume_last = modifier_last_;
     t.translucent = modifier_translucent_;
+    t.draw = tag_;
+    t.tag = tag_ < frame_.draws.size() ? frame_.draws[tag_].tag : 0;
     t.x[0] = as_float(a[1]);
     t.y[0] = as_float(a[2]);
     t.z[0] = as_float(a[3]);
@@ -474,6 +494,8 @@ void DisplayList::handle_modifier_vertex(const std::uint32_t a[8], const std::ui
 // followed by several strips, each ended by the end-of-strip flag on its last vertex.
 void DisplayList::end_strip() {
     if (current_.count >= 3 && list_ < kListCount) {
+        current_.draw = strip_tag_;
+        current_.tag = strip_tag_ < frame_.draws.size() ? frame_.draws[strip_tag_].tag : 0;
         frame_.lists[list_].push_back(current_);
         ++frame_.strips;
     }

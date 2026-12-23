@@ -853,6 +853,27 @@ float Window::pad_value(unsigned player, PadControl c) const noexcept {
                                                           : 0.0f;
 }
 
+void Window::right_stick(float& x, float& y) const noexcept {
+    x = y = 0.0f;
+    if (game_input_blocked_ || capturing_ || pads_.empty() || !pads_[0])
+        return;
+    for (const auto& slot : gpad_)
+        for (const Resolved& r : slot)
+            if (r.source == BindSource::Axis &&
+                (r.code == SDL_GAMEPAD_AXIS_RIGHTX || r.code == SDL_GAMEPAD_AXIS_RIGHTY))
+                return;  // the player's own binding wins
+    const float rx = static_cast<float>(SDL_GetGamepadAxis(pads_[0], SDL_GAMEPAD_AXIS_RIGHTX)) / 32767.0f;
+    const float ry = static_cast<float>(SDL_GetGamepadAxis(pads_[0], SDL_GAMEPAD_AXIS_RIGHTY)) / 32767.0f;
+    // A round dead zone: per axis, a diagonal push would snap to the nearer axis.
+    const float dead = static_cast<float>(bindings_.deadzone_percent) / 100.0f;
+    const float len = std::sqrt(rx * rx + ry * ry);
+    if (len <= dead)
+        return;
+    const float k = std::min(1.0f, (len - dead) / (1.0f - dead)) / len;
+    x = rx * k;
+    y = ry * k;
+}
+
 void Window::rumble(unsigned player, float strength, unsigned ms) noexcept {
     if (player >= pads_.size() || !pads_[player])
         return;

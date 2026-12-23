@@ -1,4 +1,5 @@
 #include "dream/runtime/holly/sysblock.h"
+#include "dream/runtime/pvr/draw_tags.h"
 
 namespace dream::holly {
 
@@ -103,7 +104,10 @@ void SysBlock::ch2_dma() {
     if ((dst & 0x01000000u) == 0) {
         // TA FIFO (or YUV converter) path: 32-byte parameter chunks, all to the same FIFO address.
         std::uint32_t words[8];
+        auto& tags = pvr::draw_tags();
         for (std::uint32_t off = 0; off + 32 <= len; off += 32) {
+            if (tags.enabled)
+                tags.feeding = tags.at(src + off);
             for (unsigned k = 0; k < 8; ++k) words[k] = memory_.read32(src + off + 4 * k);
             pvr_.write_burst(pvr::Core::kFifoBase + dst, words);
         }

@@ -107,6 +107,8 @@ struct HostControls {
     // A new resolution multiple (1-8) for the render target, rebuilt at the next vblank like
     // set_render_aspect (dreamcomp: Resolution changes without a restart).
     std::function<void(unsigned)> set_render_scale;
+    // --inbetween on or off, from the next vblank (dreamcomp).
+    std::function<void(bool)> set_inbetween;
     // The controller bindings file (dreamcomp): an overlay that edits bindings writes this file,
     // then calls reload_bindings so the game uses them at once.
     std::function<std::string()> bindings_path;
@@ -116,6 +118,18 @@ struct HostControls {
 inline HostControls& host_controls() {
     static HostControls c;
     return c;
+}
+
+// The host pad's right stick (dreamcomp): the Dreamcast pad has none, so it is not part of the
+// guest's controller; a port's hooks may turn the game's camera with it. -1..1 with the dead zone
+// taken out, right and down positive; 0 while an overlay has the input, and when the player has
+// bound a control of the game to that stick. Updated when the pads are read, on the guest thread.
+struct CameraStick {
+    float x = 0.0f, y = 0.0f;
+};
+inline CameraStick& camera_stick() {
+    static CameraStick s;
+    return s;
 }
 
 inline std::vector<Extension*>& extensions() {

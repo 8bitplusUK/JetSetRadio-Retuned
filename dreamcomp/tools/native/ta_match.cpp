@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <string>
 #include <vector>
 
 #include "dream/render/display_list.h"
@@ -26,7 +27,10 @@ bool load(const char* path, dream::render::DisplayList& d) {
     std::vector<char> raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::vector<std::uint32_t> words(raw.size() / 4);
     std::memcpy(words.data(), raw.data(), words.size() * 4);
-    d.feed_stream(words.data(), words.size());
+    // NAME.tags beside it: the draws of the list (engine pvr/draw_tags.h).
+    dream::render::FrameTags tags;
+    const bool tagged = tags.load(std::string(path) + ".tags");
+    d.feed_stream(words.data(), words.size(), tagged ? &tags : nullptr);
     return true;
 }
 

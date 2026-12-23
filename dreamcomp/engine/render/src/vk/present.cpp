@@ -52,10 +52,10 @@ bool Presenter::create(Context& ctx, VkRenderPass render_pass) {
         error_ = "vkCreateDescriptorSetLayout failed for the presenter";
         return false;
     }
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 + kViews};
     VkDescriptorPoolCreateInfo dpci{};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dpci.maxSets = 2;  // the uploaded image, and an external one for draw_view
+    dpci.maxSets = 1 + kViews;  // the uploaded image, and an external one for draw_view
     dpci.poolSizeCount = 1;
     dpci.pPoolSizes = &size;
     if (vkCreateDescriptorPool(dev, &dpci, nullptr, &pool_) != VK_SUCCESS) {
@@ -68,7 +68,8 @@ bool Presenter::create(Context& ctx, VkRenderPass render_pass) {
     dsai.descriptorSetCount = 1;
     dsai.pSetLayouts = &set_layout_;
     if (vkAllocateDescriptorSets(dev, &dsai, &set_) != VK_SUCCESS ||
-        vkAllocateDescriptorSets(dev, &dsai, &ext_set_) != VK_SUCCESS) {
+        vkAllocateDescriptorSets(dev, &dsai, &ext_set_[0]) != VK_SUCCESS ||
+        vkAllocateDescriptorSets(dev, &dsai, &ext_set_[1]) != VK_SUCCESS) {
         error_ = "vkAllocateDescriptorSets failed for the presenter";
         return false;
     }
@@ -227,8 +228,8 @@ void Presenter::destroy() {
     sampler_ = VK_NULL_HANDLE;
     pool_ = VK_NULL_HANDLE;
     set_ = VK_NULL_HANDLE;
-    ext_set_ = VK_NULL_HANDLE;
-    ext_view_ = VK_NULL_HANDLE;
+    for (unsigned i = 0; i < kViews; ++i) ext_set_[i] = VK_NULL_HANDLE;
+    forget_views();
     set_layout_ = VK_NULL_HANDLE;
     staging_.destroy();
     ctx_ = nullptr;
@@ -358,26 +359,35 @@ bool Presenter::draw(VkCommandBuffer cmd, VkExtent2D target) {
     return draw_set(cmd, set_, width_, height_, target);
 }
 
+void Presenter::forget_views() {
+    for (VkImageView& v : ext_view_) v = VK_NULL_HANDLE;
+    ext_next_ = 0;
+}
+
 bool Presenter::draw_view(VkCommandBuffer cmd, VkImageView view, std::uint32_t width,
                           std::uint32_t height, VkExtent2D target) {
-    if (!view || !ext_set_)
+    if (!view || !ext_set_[0])
         return false;
-    if (view != ext_view_) {
+    unsigned slot = 0;
+    while (slot < kViews && ext_view_[slot] != view) ++slot;
+    if (slot == kViews) {
+        slot = ext_next_;
+        ext_next_ = (ext_next_ + 1) % kViews;
         VkDescriptorImageInfo dii{};
         dii.sampler = sampler_;
         dii.imageView = view;
         dii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         VkWriteDescriptorSet write{};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = ext_set_;
+        write.dstSet = ext_set_[slot];
         write.dstBinding = 0;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         write.pImageInfo = &dii;
         vkUpdateDescriptorSets(ctx_->device(), 1, &write, 0, nullptr);
-        ext_view_ = view;
+        ext_view_[slot] = view;
     }
-    return draw_set(cmd, ext_set_, width, height, target);
+    return draw_set(cmd, ext_set_[slot], width, height, target);
 }
 
 bool Presenter::draw_set(VkCommandBuffer cmd, VkDescriptorSet set, std::uint32_t width_,
@@ -395,7 +405,7 @@ bool Presenter::draw_set(VkCommandBuffer cmd, VkDescriptorSet set, std::uint32_t
     const float target_aspect =
         static_cast<float>(target.width) / static_cast<float>(target.height);
     PushConstants push{{1.0f, 1.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {1.0f, 1.0f},
-                       {overlay_layer ? 1.0f : 0.0f, 0.0f}};
+                       {overlay_layer ? 1.0f : 0.0f, !overlay_layer && opts.smooth_edges ? 1.0f : 0.0f}};
     switch (opts.fit) {
         case PresentOptions::Fit::Letterbox:
             if (target_aspect > image_aspect)

@@ -116,6 +116,22 @@ struct PortInfo {
     };
     HudRule hud;
 
+    // The port's hooks label what each object draws (engine pvr/draw_tags.h), and the game draws
+    // every second vblank: the setting `smooth60` (default off) puts a blended picture on the
+    // vblanks between (engine --inbetween); the menu offers it as Frame rate. docs/INTERPOLATION.md. Draws labelled `projected` went
+    // through the widened projection, so the HUD rule leaves them alone (docs/HUD.md).
+    bool draw_tags = false;
+
+    // The port's hooks turn the game's camera with the host pad's right stick
+    // (dream/runtime/host_ext.h, camera_stick()): the menu's Controls page then offers the settings
+    // `camera_stick` (default on), `camera_speed` (percent, default 50), `camera_invert_x` and
+    // `camera_invert_y`. The port reads them, e.g. in on_vblank; they change at once.
+    bool camera_stick = false;
+
+    // The port can draw its cel-shading outlines thicker: the menu's Display page then offers the
+    // setting `outline` (times the game's own thickness, 1 to 3). The port reads it each vblank.
+    bool outline = false;
+
     // Anything else the port wants each vblank (cheats, debug overlays...).
     void (*on_vblank)(dream::System& sys, Settings& settings) = nullptr;
     // Once, before the first guest instruction.

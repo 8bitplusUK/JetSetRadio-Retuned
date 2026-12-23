@@ -55,3 +55,99 @@ every screenshot also write the blended frame before it (`screenshot-NNN-interp.
   correction, so the HUD blends to itself), renders the blended frame into a second offscreen
   target before the real one, presents it ahead of the real frame, which follows half a guest
   frame later. The renderer rotates four vertex buffers so two targets in flight never share one.
+
+## 60 pictures from a 30 fps game (`--inbetween`, 2026-12-22)
+
+For a game that draws every second vblank (Jet Set Radio). The first vblank of a new picture shows
+the blend of it and the one before, the second the picture itself: one present per vblank as
+before, so it works on a 60 Hz display and nothing sleeps or waits. It adds one vblank of delay
+(16.7 ms). The game's logic is untouched. Port: `PortInfo::draw_tags = true` and hooks; setting
+`smooth60` (default off).
+
+**Pacing (2026-12-23).** A vblank with a new picture did all the work (tracking, blending, two
+draws), the next none. Now the blend runs on its own thread from the end of `Live::render()`, and
+the game's thread takes and draws it at the vblank (`finish_blend()`, under `fenv::HostScope`: the
+guest's rounding mode there changes the picture). Textures are safe to draw later: the cache only
+drops what the guest overwrote when the next render starts. Then each picture is held until the same
+moment after its frame began (`EvenPresent`: about the slowest 3 % of the last 128 frames plus
+0.5 ms), so all are one vblank apart instead of long, short, long. `DREAM_EVEN_PRESENT=0` turns the
+hold off. Measured on Jet Set Radio at 1707x960, present mode immediate:
+
+| | before | now |
+|---|---|---|
+| frames over 20 ms (demo, 4,599) | 34 | 4 |
+| host time per guest frame p99 | 18.9 ms | 14.4 ms |
+| pictures within 2 ms of 1/60 s after the last (stage; "before" = hold off) | 42.5 % | 98.7 % |
+| pads read to picture shown, mean (same runs) | 5.2 ms | 10.4 ms |
+
+All 2,512 blended and 2,586 real pictures of a scripted stage are the same as before
+(`DREAM_PICTURE_LOG` thumbnails). `pacing: between pictures shown` in the run report is the measure.
+A remote desktop session offers a slow display (32 Hz here): with vsync the game then runs at about
+half speed; measure with `--present-mode immediate`.
+
+**Switching in play:** host control `set_inbetween`, from the menu's Frame rate row (Original 30 /
+Smooth 60), which replaces the usual one for ports with `draw_tags`.
+
+Matching strips by their contents was not good enough there (21-91 % of vertices paired), so the
+port says what it draws (`runtime/pvr/draw_tags.h`). `render/track.h` then finds where each vertex
+was, best source first:
+
+| Source | Used for |
+|---|---|
+| vertex number in the model's transformed vertices, handed over by the port | every model, also strips that were hidden before |
+| strips of the same object aligned by material, texture coordinates and edge lengths | what is not drawn as a model |
+| the model's rigid motion, fitted | corners made by cutting at the near plane |
+| the camera's motion, fitted to the scenery | things not in the older frame; choosing between copies of a model |
+
+Traps met, each seen in a picture before it was understood:
+
+- Numbers alone hide faults: 94-99.9 % tracked still tore a character and covered the background.
+  Sweep pictures and measure what is in the blended one but in neither neighbour.
+- Exact tracking follows models across a camera cut: cuts are found from the camera's turn / travel.
+- Fades and letterbox bars are nearer than the near plane: only what got nearer on the way is cut.
+- `--screenshot-at` counts presented frames, about 40 behind guest frames.
+- Flicker (owner, 2026-12-22: new areas, loading, fades) had five causes, found by comparing every
+  picture shown with the two around it: things spinning 160 degrees per picture shrink to a dot half
+  way (`keep_shapes`); corners the game cut at its near plane are not points of the model and must not
+  be paired; shadow volumes have to move with the scenery (`blend_modifiers`); layers on one surface
+  need the *same* motion, the camera's, when they stand still, also when two objects swap places;
+  and the presenter rewrote its one descriptor set while the GPU could still be using it.
+- Lines and pieces flashing (owner, 2026-12-22, after the fixes above): a pole beside the camera, beyond
+  the right edge in one picture and the left edge in the next, stood in mid-screen between them
+  (`drop_passed_by`; it must run before `blend_tracked`, which renumbers corners); and models the game
+  stopped drawing left holes (`add_left_behind` keeps them for the blended picture, from a second
+  tracking pass, newer to older, run on another core).
+- Lines of light and shadow across the screen (owner's captures, the concrete channel): shadow volumes
+  must stay closed. A game does not cut a volume at the camera but pins corners behind it to a distance
+  of next to nothing; where a corner goes may depend on nothing but the corner (`blend_modifiers`).
+- Gauges in several layers whose drawing mode changes all at once pair with nothing: they stay put, they
+  are not scenery (`with_camera` in `track_vertices`).
+- What the game cut away in the newer picture is missing half way (camera touching a wall or a car).
+  Drawing the edge on past the cut covered the screen with a car door, so it is not guessed: a blended
+  picture that shows surfaces or shadow neither neighbour has (`cover` / `compare`, a 40 x 30 grid,
+  transparent surfaces counted too; limit 1.8 %, shadow 0.6 %, more when the view moves fast) is not used, and the real one stays for both vblanks.
+- Rare texture flickers (2026-12-23): two objects that change places were missed when their point
+  buffers still held points of another model: only the points the strip uses are compared now, and two
+  are enough when the near plane cut the rest off. An object that has faded in moves from the
+  translucent list to the opaque one: it is looked for in the list it left (`other_mode`).
+- Rare judder (2026-12-23): in play, most refused pictures were refused for one shadow volume right at the
+  camera. The older frame's volumes, moved forward, are then tried before the picture is given up
+  (`BlendStats::other_shadows`).
+- False camera cuts (2026-12-23): with only far, flat scenery in view the fitted camera motion can put the
+  camera anywhere (29 units, with 0.3 pixels of motion on screen). A jump while most points are within a
+  pixel of where they were is read as standing still (`common_motion`).
+- Juddering shadows (owner, 2026-12-23): volumes followed the camera only, so the shadow of anything that
+  moves stepped at 30 while its caster moved at 60 (typically 1 pixel off at 480 lines, 3 to 27 in the worst
+  tenth of pictures). `ModifierTriangle` now carries `tag` / `draw`; when every corner of a draw's
+  volumes is one of its points, each corner goes half way to where that point was (`shadow_partners`,
+  `blend_modifiers`). Equal corners get equal places, so volumes stay closed.
+- Cost (2026-12-23): most of a blend was one hash map per draw over 40,000 points; `PointTable` (flat, same
+  results to the bit) takes about 40 % off the tracking. Tried without gain on a hybrid processor
+  (i7-14700F): keeping the process on the fast cores and out of power throttling.
+- Known and left alone: something that turns about half round between two pictures gets thin half way
+  (a person turning on the spot). Drawing it unblended instead was tried and made other pictures worse.
+
+To look for flicker: `DREAM_PICTURE_LOG=file` in a windowed run, then `tools/flicker.py file`. It lists
+the shown pictures least like both neighbours. Fast turns and things passing close by score too: look
+at the pictures before believing a number. `DREAM_INTERP_LOG=1` prints one line per picture, `flash` where
+the check turned one down. The log sees what is drawn, not what the display does with it.

@@ -162,6 +162,9 @@ public:
     }
     bool pad_held(unsigned player, PadControl c) const noexcept;
     float pad_value(unsigned player, PadControl c) const noexcept;
+    // The first pad's right stick (dreamcomp), -1..1, right and down positive, dead zone removed;
+    // 0 while the game's input is blocked or when a control of the game is bound to it.
+    void right_stick(float& x, float& y) const noexcept;
     // Rumble on the pad driving `player`, strength 0..1 scaled by rumble_scale, for `ms`
     // milliseconds (0 stops). No-op without a pad or rumble motor.
     void rumble(unsigned player, float strength, unsigned ms) noexcept;

@@ -1,4 +1,5 @@
 #include "dream/runtime/mem/dc_memory.h"
+#include "dream/runtime/pvr/draw_tags.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -350,6 +351,8 @@ void DcMemory::sq_flush(std::uint32_t a) {
             }
         std::memcpy(t.bytes, words, 32);
         mark_vram(t.bytes, 32);
+        if (auto& tags = pvr::draw_tags(); tags.enabled && ((dest >> 26) & 7u) == 3u)
+            tags.label(dest);  // dreamcomp: whose geometry this is
         // A burst into RAM is eight stores as far as anything watching memory is concerned. Until
         // this was here the hash and the watch saw none of them.
         if (tracing_writes())
@@ -363,6 +366,7 @@ void DcMemory::sq_flush(std::uint32_t a) {
         // twice and then blames the emitter for the difference.
         if (journaling)
             journal_saw_device = true;
+        pvr::draw_tags().feeding = pvr::draw_tags().current;
         t.mmio->write_burst(t.mmio_addr, words);
     }
 }

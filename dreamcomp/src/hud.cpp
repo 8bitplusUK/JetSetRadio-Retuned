@@ -222,8 +222,15 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
                 return false;
         return true;
     };
+    // A model that faces the camera is flat too, but the widened projection already gave it its
+    // proportions: squeezing it again tore Jet Set Radio's pause menu (2026-12-22).
+    auto projected = [&](const dream::render::Polygon& p) {
+        return p.draw != 0 && p.draw < frame.draws.size() && frame.draws[p.draw].projected != 0;
+    };
     auto eligible = [&](const dream::render::Polygon& p) {
         const std::uint32_t type = type_of(p);
+        if (projected(p))
+            return false;
         return type == 5u || (rule.polygons && type == 4u);
     };
     auto rect = [&](const dream::render::Polygon& p, float& x0, float& x1, float& y0, float& y1) {
@@ -237,6 +244,27 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
             y1 = std::max(y1, v.y);
         }
     };
+
+    // An untextured see-through model in front of everything that covered the whole 4:3 screen (the
+    // dimming behind a pause menu) covers the wider one: its sides go to the picture's edges.
+    if (apply)
+        for (const auto& p : frame.lists[2]) {
+            if (!projected(p) || (p.pcw & 0x8u) || p.count != 4)
+                continue;
+            float x0, x1, y0, y1, z0 = 1e30f, z1 = 0.0f;
+            rect(p, x0, x1, y0, y1);
+            for (std::uint32_t i = 0; i < p.count; ++i) {
+                z0 = std::min(z0, frame.vertices[p.first + i].z);
+                z1 = std::max(z1, frame.vertices[p.first + i].z);
+            }
+            if (z0 < rule.overlay_z || z1 > z0 * 1.01f || y0 > 0.0f || y1 < 480.0f ||
+                x0 > 320.0f - 320.0f * k || x1 < 320.0f + 320.0f * k)
+                continue;
+            for (std::uint32_t i = 0; i < p.count; ++i) {
+                float& x = frame.vertices[p.first + i].x;
+                x = x < 320.0f ? std::min(x, 0.0f) : std::max(x, 640.0f);
+            }
+        }
 
     // Pass 1: how many eligible flat pieces share each depth, and how much of the screen they
     // cover together (a depth covering most of it is a backdrop, not HUD).

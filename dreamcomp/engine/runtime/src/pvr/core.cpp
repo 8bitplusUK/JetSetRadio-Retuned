@@ -1,4 +1,5 @@
 #include "dream/runtime/pvr/core.h"
+#include "dream/runtime/pvr/draw_tags.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -54,11 +55,14 @@ void Ta::reset() noexcept {
     pending_v64_ = false;
     lists = {};
     stream.clear();
+    tags.clear();
 }
 
 void Ta::feed(const std::uint32_t words[8]) {
     ++chunks;
     stream.insert(stream.end(), words, words + 8);
+    if (draw_tags().enabled)
+        tags.push_back(draw_tags().feeding);
     // Second halves of 64-byte parameters carry no control word.
     switch (state_) {
         case kPlhv32:

@@ -47,6 +47,7 @@ public:
     std::uint64_t chunks = 0, invalid = 0;
     unsigned current_list = 7;          // 7: none open
     std::vector<std::uint32_t> stream;  // raw parameter words since the last list init
+    std::vector<std::uint32_t> tags;    // draw_tags.h: one per chunk of `stream`, while enabled
 
     // Sizes from the parameter control word (Flycast TaTypeLut): a 64-byte polygon header is an
     // intensity-coloured textured polygon with offset colour, or an intensity two-volume polygon;
