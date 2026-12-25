@@ -1,0 +1,39 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Jet Set Radio",
+  "wikidata": "Q1470515",
+  "system": "Dreamcast",
+  "type": "recomp",
+  "project": "Jet Set Radio Retuned",
+  "status": "released",
+  "targets": [
+    "Windows"
+  ],
+  "original": {
+    "region": "Europe",
+    "revision": "1.002",
+    "serial": "MK-5105850"
+  },
+  "toolchain": [
+    "dreamcomp",
+    "dream-recomp"
+  ],
+  "approach": "Static recompilation of the game's SH-4 code to C++, on a runtime that emulates the Dreamcast's graphics (on Vulkan) and sound hardware.",
+  "maintainers": [
+    {
+      "name": "8bitplus",
+      "link": "https://github.com/8bitplusUK"
+    }
+  ],
+  "links": [
+    {
+      "label": "Releases",
+      "url": "https://github.com/8bitplusUK/JetSetRadio-Retuned/releases"
+    },
+    {
+      "label": "Website",
+      "url": "https://www.8bitplus.co.uk"
+    }
+  ],
+  "notes": "Builds on your PC from your own European disc image (.gdi). Optional Smooth 60, right-stick camera, widescreen up to 21:9, up to 8x resolution, anti-aliasing and thicker outlines. Later stages and the ending are not tested yet."
+}
