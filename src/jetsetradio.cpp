@@ -1,4 +1,5 @@
 // Jet Set Radio (PAL): what this port tells dreamcomp. Game facts with sources: docs/GAME-INTERNALS.md.
+#include "radio_colours.h"
 #include "dreamcomp/hook.h"
 #include "dreamcomp/port.h"
 #include "dreamcomp/settings.h"
@@ -20,6 +21,14 @@
 #include "dream/runtime/host_ext.h"
 #include "dream/runtime/pvr/draw_tags.h"
 #include "dream/runtime/system.h"
+
+namespace dream::gen {
+// Generated: matrix pop, push and multiply (r4 0, r5 a matrix); draw a skate's star (r4 its task).
+void fn_0c27a400(dream::sh4::Ctx& c, dream::Memory& m);
+void fn_0c27a558(dream::sh4::Ctx& c, dream::Memory& m);
+void fn_0c27a08c(dream::sh4::Ctx& c, dream::Memory& m);
+void fn_0c044874(dream::sh4::Ctx& c, dream::Memory& m);
+}
 
 namespace {
 
@@ -93,11 +102,27 @@ constexpr std::uint32_t kTasks = 0x8C2E89B4u;
 constexpr std::uint32_t kStageMapTask = 0x21Cu;
 constexpr std::uint32_t kSystemMenuTask = 0x21Du;
 constexpr std::uint32_t kCardScreenTask = 0x21Fu;
+constexpr std::uint32_t kGraffitiTask = 0x223u;     // choose or make graffiti; opened and
+constexpr std::uint32_t kMusicPlayerTask = 0xA04u;  // left through black, so no hook is needed
+
+// JSR_TASK_LOG=1: which of the 0xA06 tasks come and go; for finding a screen's.
+void log_tasks(dream::System& sys, std::uint64_t vblank) {
+    static const bool on = std::getenv("JSR_TASK_LOG") != nullptr;
+    static std::array<bool, 0xA06> alive{};
+    for (std::uint32_t i = 0; on && i < alive.size(); ++i) {
+        const bool now = sys.memory.read32(kTasks + 4u * i) != 0;
+        if (now != std::exchange(alive[i], now))
+            std::printf("task %llu: 0x%x %s\n", static_cast<unsigned long long>(vblank), i,
+                        now ? "made" : "gone");
+    }
+}
 
 bool screen_4x3(dream::System& sys) {
     return sys.memory.read32(kTasks + 4u * kStageMapTask) != 0 ||
            sys.memory.read32(kTasks + 4u * kSystemMenuTask) != 0 ||
-           sys.memory.read32(kTasks + 4u * kCardScreenTask) != 0;
+           sys.memory.read32(kTasks + 4u * kCardScreenTask) != 0 ||
+           sys.memory.read32(kTasks + 4u * kGraffitiTask) != 0 ||
+           sys.memory.read32(kTasks + 4u * kMusicPlayerTask) != 0;
 }
 
 // Culling at the sides (owner, 2026-12-21: scenery and objects vanish at 21:9). The game decides
@@ -449,8 +474,211 @@ struct CameraStick {
 };
 CameraStick g_cam;
 
-void camera_settings(dream::System&, dreamcomp::Settings& s) {
+// Grind Boost (docs/GAME-INTERNALS.md "Grinding"): X on a rail adds a fifth to the speed, up to the
+// character's own top speed there, with another of the game's six grind stances and a spray of its
+// own grind spark. The game reads A, B, L and R in play, never X.
+constexpr std::uint32_t kPads = 0x8C2E616Cu, kPadX = 0x400u;  // 12 bytes a port: buttons held
+constexpr std::uint32_t kPlayerInput = 0x18u, kPlayerAnim = 0x78u, kPlayerStats = 0x88u;
+constexpr std::uint32_t kPlayerVelocity = 0xD0u, kPlayerSpeed = 0xDCu, kPlayerStance = 0x1E4u;
+constexpr std::uint32_t kPlayerSkates = 0x768u;  // left, right: x y z
+constexpr std::uint32_t kStanceAnims = 0x8C10E260u;
+// The pose step mixes a new animation in: weight at +0x5B8, raised each step by the rate in the
+// animation's row (64 bytes, the second half when the player's +0x1DC is set).
+constexpr std::uint32_t kAnimRows = 0x8C10C0C8u, kPlayerPosed = 0x600u, kPlayerFade = 0x5B8u;
+
+struct GrindBoost {
+    bool on = false;
+    std::uint64_t vblank = 0;
+    std::uint32_t input = 0;  // the player's input object the pad last fed, and when
+    std::uint64_t fed = 0;
+    bool held = false, pressed = false;
+    std::uint32_t player = 0;  // in the speed step now
+    std::uint32_t seed = 0x2545F491u;
+    struct Spark {
+        float x, y, z, vx, vy, vz, size;
+        int life;
+        std::uint32_t id;
+        float a, b;  // turned by
+    };
+    std::vector<Spark> sparks;
+    std::uint32_t sparks_of = 0, next_id = 0;
+    bool drawing = false;
+    std::uint32_t fade_of = 0, fade_anim = 0, row = 0, row_rate = 0;
+    int fade = 0;  // steps into it
+
+    // The grind stances have rate 1, a cut, where most moves take 6 steps. After a boost the
+    // game's own mix is used, eased in over kFadeSteps; landing on a rail stays a cut.
+    static int fade_steps() {  // JSR_BOOST_FADE=N, for tests; 0: the cut
+        static const int n = [] {
+            const char* e = std::getenv("JSR_BOOST_FADE");
+            return e ? std::atoi(e) : 8;
+        }();
+        return n;
+    }
+    void pose_begin(dream::Memory& m, std::uint32_t p) {
+        if (!fade_of || p != fade_of)
+            return;
+        const bool changes = m.read32(p + kPlayerPosed) != m.read32(p + kPlayerAnim);
+        if (m.read32(p + kPlayerAnim) != fade_anim || changes != (fade == 0) || fade >= fade_steps()) {
+            fade_of = 0;  // done, or the game has gone on to another move: its own rate again
+            return;
+        }
+        const float t = static_cast<float>(++fade) / static_cast<float>(fade_steps() + 1);
+        const float weight = t * t * (3.0f - 2.0f * t);
+        if (changes) {  // the step takes its first weight from the row: lent, put back at the end
+            row = kAnimRows + 64u * fade_anim + (m.read32(p + 0x1DCu) ? 32u : 0u) + 0x10u;
+            row_rate = m.read32(row);
+            dreamcomp::write_f32(m, row, weight);
+        } else {
+            dreamcomp::write_f32(m, p + kPlayerFade, weight);
+        }
+    }
+    void pose_end(dream::Memory& m) {
+        if (row)
+            m.write32(std::exchange(row, 0u), row_rate);
+    }
+
+    float random() {  // 0 to 1, its own: the game's sequence stays as it was
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return static_cast<float>(seed >> 8) / 16777216.0f;
+    }
+    // JSR_BOOST_AT=F,F,...: presses at these vblanks, in demos too; for tests.
+    bool test_press() {
+        static std::vector<std::uint64_t> at = [] {
+            std::vector<std::uint64_t> v;
+            const char* e = std::getenv("JSR_BOOST_AT");
+            while (e && *e) {
+                char* end = nullptr;
+                v.push_back(std::strtoull(e, &end, 10));
+                e = end && *end == ',' ? end + 1 : nullptr;
+            }
+            return v;
+        }();
+        if (at.empty() || vblank < at.front())
+            return false;
+        at.erase(at.begin());
+        return true;
+    }
+    void pad(dream::Memory& m, std::uint32_t object) {
+        const std::uint32_t port = m.read32(object + 0x88u);
+        if (port != 0)
+            return;
+        const bool now = (m.read32(kPads) & kPadX) != 0;
+        pressed = now && !held;
+        held = now;
+        input = object;
+        fed = vblank;
+    }
+    void after_speed(dream::Memory& m) {
+        using dreamcomp::read_f32;
+        const std::uint32_t p = std::exchange(player, 0u);
+        if (!on || !p)
+            return;
+        const bool live = fed && vblank - fed <= 4 && m.read32(p + kPlayerInput) == input;
+        const bool press = (live && std::exchange(pressed, false)) || test_press();
+        const float speed = read_f32(m, p + kPlayerSpeed);
+        static const bool log = std::getenv("JSR_BOOST_LOG") != nullptr;
+        const float top = read_f32(m, m.read32(p + kPlayerStats) + 0x70u);
+        if (log)
+            std::printf("grind %llu: speed %.4f top %.4f stance %u%s\n",
+                        static_cast<unsigned long long>(vblank), static_cast<double>(speed),
+                        static_cast<double>(top), m.read32(p + kPlayerStance), press ? " press" : "");
+        if (!press || speed == 0.0f || std::fabs(speed) >= top * 0.999f)
+            return;
+        dreamcomp::write_f32(m, p + kPlayerSpeed,
+                             std::copysign(std::min(std::fabs(speed) * 1.2f, top), speed));
+        const std::uint32_t stance =
+            (m.read32(p + kPlayerStance) + 1u + std::min(4u, static_cast<std::uint32_t>(random() * 5.0f))) % 6u;
+        m.write32(p + kPlayerStance, stance);
+        m.write32(p + kPlayerAnim, m.read32(kStanceAnims + 4u * stance));
+        fade_of = p;
+        fade_anim = m.read32(p + kPlayerAnim);
+        fade = 0;
+        spray(m, p);
+    }
+    void spray(dream::Memory& m, std::uint32_t p) {
+        using dreamcomp::read_f32;
+        if (sparks_of != p)
+            sparks.clear();
+        sparks_of = p;
+        stepped = vblank;
+        const float vx = read_f32(m, p + kPlayerVelocity), vy = read_f32(m, p + kPlayerVelocity + 4),
+                    vz = read_f32(m, p + kPlayerVelocity + 8);
+        for (int i = 0; i < 16 && sparks.size() < 48; ++i) {
+            const std::uint32_t at = p + kPlayerSkates + 12u * static_cast<std::uint32_t>(i & 1);
+            const float carry = 0.35f + 0.45f * random();  // they fall behind the skates
+            sparks.push_back({read_f32(m, at), read_f32(m, at + 4), read_f32(m, at + 8),
+                              vx * carry + (random() - 0.5f) * 1.6f, vy * carry + 0.5f + random() * 1.1f,
+                              vz * carry + (random() - 0.5f) * 1.6f, 0.25f + 0.35f * random(),
+                              8 + static_cast<int>(random() * 8.0f), next_id++,
+                              random() * 6.283f, random() * 6.283f});
+        }
+    }
+    // Once a step, from the task that places the left skate's star (+0x18 the player, +0x6C the
+    // skate): the sparks fly on. Two steps without it (another scene, a cut) and they are gone.
+    void step(dream::Memory& m, std::uint32_t task) {
+        if (sparks.empty() || m.read32(task + 0x6Cu) != 0 || m.read32(task + 0x18u) != sparks_of)
+            return;
+        if (!on || vblank - stepped > 12)
+            sparks.clear();
+        stepped = vblank;
+        for (Spark& s : sparks) {
+            s.x += s.vx;
+            s.y += s.vy;
+            s.z += s.vz;
+            s.vy -= 0.14f;
+            --s.life;
+        }
+        std::erase_if(sparks, [](const Spark& s) { return s.life <= 0; });
+    }
+    // The game has drawn that star: view pushed, the task's matrix (+0x2C) multiplied on, then the
+    // draw function. The same again for each spark with a matrix of its own, lent to the task.
+    void draw(dream::sh4::Ctx& c, dream::Memory& m, std::uint32_t task) {
+        if (drawing || sparks.empty() || m.read32(task + 0x6Cu) != 0 || m.read32(task + 0x18u) != sparks_of ||
+            vblank - stepped > 12)
+            return;
+        std::array<std::uint32_t, 16> own{};
+        for (std::uint32_t i = 0; i < 16; ++i)
+            own[i] = m.read32(task + 0x2Cu + 4u * i);
+        const std::uint32_t shown = m.read32(task + 0x70u), object = g_object;
+        drawing = true;
+        m.write32(task + 0x70u, 1);
+        for (const Spark& s : sparks) {
+            const float size = s.size * std::min(1.0f, static_cast<float>(s.life) / 5.0f);
+            const float ca = std::cos(s.a) * size, sa = std::sin(s.a) * size, cb = std::cos(s.b), sb = std::sin(s.b);
+            const float t[16] = {ca,      sa * cb,  sa * sb, 0, -sa, ca * cb, ca * sb, 0,
+                                 0,       -sb * size, cb * size, 0, s.x, s.y,   s.z,     1};
+            for (std::uint32_t i = 0; i < 16; ++i)
+                dreamcomp::write_f32(m, task + 0x2Cu + 4u * i, t[i]);
+            if (dream::pvr::draw_tags().enabled)
+                set_object(0x00F00000u | (s.id & 0x3FFFu) << 2 | (object & 3u));
+            dream::gen::fn_0c27a400(c, m);  // back to the view, pushed again for the next one
+            dream::gen::fn_0c27a558(c, m);
+            c.r[4] = 0;
+            c.r[5] = task + 0x2Cu;
+            dream::gen::fn_0c27a08c(c, m);
+            c.r[4] = task;
+            dream::gen::fn_0c044874(c, m);
+        }
+        for (std::uint32_t i = 0; i < 16; ++i)
+            m.write32(task + 0x2Cu + 4u * i, own[i]);
+        m.write32(task + 0x70u, shown);
+        if (dream::pvr::draw_tags().enabled)
+            set_object(object);
+        drawing = false;
+    }
+    std::uint32_t star = 0;  // the task being drawn
+    std::uint64_t stepped = 0;
+};
+GrindBoost g_boost;
+
+void camera_settings(dream::System& sys, dreamcomp::Settings& s) {
     ++g_cam.vblank;
+    g_boost.vblank = g_cam.vblank;
+    log_tasks(sys, g_cam.vblank);
+    g_boost.on = s.get_bool("grind_boost", false);
     g_outlines.thickness = std::clamp(static_cast<float>(std::atof(s.get("outline", "1").c_str())), 1.0f, 4.0f);
     // JSR_CAMERA_DEMO=1: the stick also works in demos, which grind; for tests.
     static const bool demo = std::getenv("JSR_CAMERA_DEMO") != nullptr;
@@ -607,6 +835,7 @@ const dreamcomp::PortInfo kInfo = [] {
     p.launcher_minimal = true;
     p.menu_hint_seconds = 5.0f;
     p.pause_in_menu = true;
+    p.menu_fullscreen_scale = 0.7f;  // the paused game shows around it (owner, 2026-12-23)
     // The Updates card checks this repository's releases (one request when someone plays; the
     // setting check_updates = false stops it). update.ps1 in a release installs one.
     p.update_repo = "8bitplusUK/JetSetRadio-Retuned";
@@ -637,6 +866,15 @@ const dreamcomp::PortInfo kInfo = [] {
     // game (dreamcomp's gate is 95 %), and mispaired strips draw streaks and slivers. Real frames
     // are clean. Owner's report and DREAM_SHOT_INTERP captures, 2026-12-21 (docs/GAME-INTERNALS.md).
     p.outline = true;
+    p.extras = {{"grind_boost", "Grind Boost (X)",
+                 "While grinding, press <b>X</b> to go a fifth faster, with a spray of sparks and a "
+                 "new stance. Press it again and again until you reach your top grinding speed. Rails "
+                 "that climb still slow you down."},
+                {"radio_colour", "Colourful radio",
+                 "Paints the garage's music player, which the original game shows in grey. A change shows "
+                 "the next time you open it.", true}};
+    p.repaints = {{1024, 1024, 0x5DB958A2BFC884C1ull, &paint_radio, "radio_colour"},
+                  {128, 128, 0x721F808DFCB171E1ull, &paint_radio_dial, "radio_colour"}};
     p.default_settings = "fps=60;aspect=16:9";
     return p;
 }();
@@ -703,6 +941,63 @@ DC_HOOK_ENTRY(camera_reset) {
 DC_HOOK_ENTRY(live_pad) {
     if (m.read32(c.r[4] + 0x88u) == 0)
         g_cam.live = g_cam.vblank;
+    g_boost.pad(m, c.r[4]);
+    return false;
+}
+
+DC_HOOK_ENTRY(grind_speed) {
+    g_boost.player = c.r[4];
+    return false;
+}
+DC_HOOK_EXIT(grind_speed) { g_boost.after_speed(m); }
+DC_HOOK_ENTRY(player_pose) {
+    g_boost.pose_begin(m, c.r[4]);
+    return false;
+}
+DC_HOOK_EXIT(player_pose) { g_boost.pose_end(m); }
+DC_HOOK_ENTRY(grind_spark) {
+    g_boost.step(m, c.r[4]);
+    return false;
+}
+DC_HOOK_ENTRY(grind_star) {
+    if (!g_boost.drawing)
+        g_boost.star = c.r[4];
+    return false;
+}
+DC_HOOK_EXIT(grind_star) { g_boost.draw(c, m, g_boost.star); }
+
+// A skips each start-up screen (owner, 2026-12-23): SEGA, ADX, the graffiti notice. Both tasks keep
+// their state at +0x6C; a new press starts the game's own fade-out from the brightness of the moment,
+// and the rest of the start runs as always. The game itself lets A or Start end the notice, but only
+// after its first 5 seconds. docs/GAME-INTERNALS.md "Start-up screens".
+constexpr std::uint32_t kPadNew = kPads + 4u, kPadA = 0x4u;  // port A: buttons newly pressed
+constexpr std::uint32_t kScreenState = 0x6Cu, kNoticeFade = 0x8C2C4530u;
+constexpr float kFadeStep = 0.04f;  // the game's own fade-out of the ADX screen: 25 steps
+
+DC_HOOK_ENTRY(sega_screen) {
+    const std::uint32_t t = c.r[4], state = m.read32(t + kScreenState);
+    if (state >= 1 && state <= 4 && (m.read32(kPadNew) & kPadA) != 0) {
+        dreamcomp::write_f32(m, t + 0x80u, kFadeStep);  // white-to-black level at +0x7C, kept
+        m.write32(t + 0x84u, 0);
+        m.write32(t + 0x88u, 1);
+        m.write32(t + kScreenState, 4);  // fading out
+        std::printf("start-up: SEGA screen skipped\n");
+    }
+    return false;
+}
+DC_HOOK_ENTRY(notice_screens) {
+    const std::uint32_t t = c.r[4], state = m.read32(t + kScreenState);
+    const bool adx = state == 1 || state == 2, notice = state >= 6 && state <= 8;
+    const std::uint32_t fade = m.read32(kNoticeFade);
+    if ((adx || notice) && fade && (m.read32(kPadNew) & kPadA) != 0) {
+        // What 0x8C020F5C does for a fade-out, without its jump back to full brightness.
+        m.write32(fade + 0x70u, 0xFF000000u);
+        m.write32(fade + 0x6Cu, 1);
+        dreamcomp::write_f32(m, fade + 0x78u, kFadeStep);
+        m.write8(fade + 0x7Cu, 1);
+        m.write32(t + kScreenState, adx ? 4 : 10);  // wait for the fade
+        std::printf("start-up: %s skipped\n", adx ? "ADX screen" : "graffiti notice");
+    }
     return false;
 }
 

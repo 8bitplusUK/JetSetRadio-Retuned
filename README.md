@@ -2,8 +2,8 @@
 
 Brought to you by **8bitplus** ([www.8bitplus.co.uk](https://www.8bitplus.co.uk)).
 
-**Version 1.1.0**: Smooth 60, right-stick camera, anti-aliasing, outlines. See [CHANGELOG.md](CHANGELOG.md) and
-[the release notes](docs/releases/1.1.0.md).
+**Version 1.1.1**: Grind Boost, colourful radio, skippable start-up screens, smaller fullscreen menu. See [CHANGELOG.md](CHANGELOG.md) and
+[the release notes](docs/releases/1.1.1.md).
 
 A static recompilation of the Sega Dreamcast game *Jet Set Radio* (Europe, MK-5105850) to a native
 Windows program, built with [dreamcomp](dreamcomp/README.md) on
@@ -21,6 +21,9 @@ machine. Nothing from the disc leaves your computer or goes into this repository
 - **Smooth 60** (off by default): the game draws 30 pictures a second, as on the Dreamcast; this adds one
   between every two, for smoother movement at the same game speed.
 - **Camera on the right stick**, with speed and invert settings. **L** still snaps the camera behind you.
+- **Grind Boost** (Mods page, off by default): press **X** on a rail for more speed, sparks and a new stance.
+- The garage's music player in colour (Mods page, on by default).
+- **A** skips each start-up screen.
 - Anti-aliasing, and character outlines up to 3 times as thick for high resolutions.
 - Widescreen at 4:3, 16:10, 16:9 or 21:9 (16:9 by default), with the HUD kept in proportion and
   scenery drawn out to the edges of the picture.
@@ -111,12 +114,13 @@ the Updates card.
 
 ## Known issues
 
-- The load and save screens, the garage's SYSTEM menu and the stage map stay 4:3 in the middle of a
-  wide picture.
+- The load and save screens, the garage's SYSTEM menu, music player and graffiti screens, and the stage
+  map stay 4:3 in the middle of a wide picture.
 - In widescreen, the last letters of "NOW LOADING" can appear late while it slides in.
 - With **Smooth 60**, a small flaw may flash up now and then. **Original 30** shows only the game's own
   pictures.
-- See [the release notes](docs/releases/1.1.0.md) for what has and has not been tested.
+- See the release notes for what has and has not been tested: [1.1.1](docs/releases/1.1.1.md),
+  [1.1.0](docs/releases/1.1.0.md).
 
 ## Roadmap
 

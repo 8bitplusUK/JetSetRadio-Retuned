@@ -60,6 +60,8 @@ Facts about the game, measured by this port, with how each was found.
 | Culling at the sides | Fixed 2026-12-22 (owner check pending). The game tests visibility with the camera's horizontal angle, which stays the 4:3 one (word at camera +28, 65536 per turn, 0x3555 = 75 degrees; main camera `0x8C2EB1D0`): `0x8C0C2FC8` (camera in r4) builds the left / right edges for the scenery, three distance zones (`0x8C2E45D8`-`0x8C2E4658`); `0x8C06DB60` (position r4, distance fr4) drops an object beyond about 1.1 x half the angle. Hooks `scenery_view` / `object_in_view` give both the angle the picture covers, during the call only. Old / new build on the same frames of the attract demo at 21:9: buildings, cars and cans back at both sides; 4:3 byte-identical (61 frames) |
 | Projection set-up | `0x8C27C06C` (camera r4) and `0x8C27C3CC`: D `0x8C32F9B8` = width / (2 * horizontal scale * tan(angle / 2)), so width and scale must shrink together. Horizontal focal distance = D * `0x8C32F9EC`, vertical = D * `0x8C32F9F0`. The library's sphere tests (`0x8C2354C8`, `0x8C235E44`) use scale, centre and clip edges and are right at any shape |
 | Stage map | task `0x21C`, made by `0x8C022B04`, gone when a stage is picked. The map is one 640-wide textured quad; bubble (1/w 0.25), its text and the 3D icons only line up at 4:3, so the screen is kept 4:3 like the card screen, black at the sides (owner, 2026-12-22) |
+| Graffiti pages | choose from the list and make new: task `0x223`, made by `0x8C04A7D0`; plain 640x480 2D, so stretched at wide shapes. Kept 4:3 (owner, 2026-12-23), no hook: opened through black. Scripted: from the garage `left@3960,a@4440`, then `a@4700`. Open: thin frames round the three previews, not in the art's own edge texels (alpha 0) |
+| Music player | task `0xA04` (only maker: `0x8C0FF4xx`): picture in 3D, song title in 2D, so the title left its display. Kept 4:3 the same way. Scripted: `right@3960,right@4060,right@4160,a@4440`. `JSR_TASK_LOG=1` prints every task that comes or goes |
 | Stage map icons | flat layers of 3D art at 1/w 0.0020, a few 1e-6 apart, opaque list, intensity colour mode with junk (up to 20.0) in the vertex intensity: relies on the hardware saturating it. Scripted: from the garage `a@3960`, map at frame ~4300 (2026-12-22) |
 | Handler table | `jsr @r0` at 0x0C030814 calls through 58 words at 0x8C1769A4 (42 handlers, P1 addresses): all seeded (iteration 6) |
 
@@ -105,6 +107,45 @@ other strip changed except one or two more or fewer drawn; blending with `smooth
 Not affected: lines drawn in textures (buildings, vehicles). Not looked at closely: pedestrians,
 rivals, police.
 
+## Grinding (2026-12-23)
+
+Player state 4 (+0x80). Read from the code and a write log of a demo grind (frames 2300-2312).
+
+| Address | What |
+|---|---|
+| `0x8C0209E0`, `0x8C020D40` | start of a grind; one step of it |
+| `0x8C020BBC` | speed of the step: slope (+0x174) and friction, held within the top speed. Player +0xDC is the speed along the rail (negative: backwards), +0xD0 the velocity |
+| stats (player +0x88) +0x70, +0x78 | top speed on a rail 3.3333 a step (the only value seen so far), friction 0.0065 a step on the flat |
+| player +0x1E4, +0x78 | stance 0-5, picked at random at the start; its animation, table `0x8C10E260` (22, 26, 30, 34, 38, 42) |
+| `0x8C0446B4`, `0x8C044874` | place / draw the star at one skate (task +0x18 player, +0x6C skate, +0x2C matrix, +0x70 shown); size = speed / 2.31, at most 1. Skate positions at player +0x768 |
+| `0x8C027D30` | the pad in play: A, B, L and R only. X (0x400 in `0x8C2E616C`) is never read there |
+
+**Setting `grind_boost`** (default off; menu: Mods, "Grind Boost (X)"; `GrindBoost` in
+`src/jetsetradio.cpp`): X multiplies the speed by 1.2 (1.1 in the first session; owner wanted to feel it more) up to the game's top speed, picks another
+stance and throws 16 sparks, drawn by the game's own star routine with a matrix and a draw tag
+each. Nothing happens at the top. Off: 4,476 camera steps of demos equal the build before.
+Tests: `JSR_BOOST_AT=F,F` presses at these vblanks, in demos too; `JSR_BOOST_LOG=1`.
+The new stance is faded in over 8 steps (`JSR_BOOST_FADE=N`; 0 = the cut), see below.
+Owner's first session (`work/play-boost1.log`): 39 grinds, 116 boosts, landing at 77 % of the top
+speed (median). A boost at a crawl is tiny (0.55 -> 0.59 did not beat the slope).
+
+## Music player (2026-12-23)
+
+The garage's music player is one VQ RGB565 picture, 1024x1024 (640x478 used), and a 128x128
+ARGB4444 dial. Both are grey in the original (largest difference between a pixel's colours: 9 of
+255). **Setting `radio_colour`** (default on; menu: Mods, "Colourful radio") paints them when they
+are decoded: `src/radio_colours.cpp`, our outlines and colours over the disc's own shading.
+
+## How the player's animations change
+
+`0x8C03EFB4` (r4 player) poses the player each step. When +0x78 (wanted) differs from +0x600
+(posed), the pose shown last (+0x594) is copied to +0x590 and the new one (+0x58C) is mixed in:
+weight +0x5B8, raised each step by the rate at +0x10 of the animation's row (`0x8C10C0C8`, 64
+bytes per animation, second half when +0x1DC is set). Most moves with a fade have 1/6; **the
+grind stances have 1, a cut**. +0x5AC is the frame, +0x604 the phase (0 first clip, 1 mix into the
+loop, 2 loop). The boost lends the row an eased weight for the first step, puts it back, then
+writes +0x5B8 itself; landing on a rail is still the game's cut.
+
 ## The follow camera (2026-12-22)
 
 Task `0x8C01DCFC` (r4 camera task, player at +0x18). Per step: event camera (+0x10C), else by the
@@ -143,3 +184,26 @@ stick centred the display lists equal the build before it (10 compared). Skating
 is behind again within 1.5 s; skating straight at the camera it stays in front, as in the original.
 Owner played with a pad: camera, L and graffiti good (2026-12-22). Not checked: state 5, every stage.
 The first street's GAME OVER on leaving the area is the game's own.
+
+## Start-up screens
+
+The boot task (step function at +0xA8, `0x8C0147A8` onwards) makes one task per screen and waits for
+each to end; the next files load under them (task `0x7`), so it also waits for that.
+
+| Screen | Task | Steps (state at +0x6C) |
+|---|---|---|
+| SEGA | `0xE`, update `0x8C01751C` | 1 fade in, 2 hold 60, 3 start fade out, 4 fading, 5 end; level +0x7C (1 = black), step +0x80, drawn while +0x88 |
+| ADX, then the graffiti notice | `0xF`, update `0x8C024B6C` | ADX 0-4, notice 5-11: 1 / 6 fade in, 2 hold 60, 7 hold 150, 8 hold 300 more **or A / Start**, 3 / 9 start fade out, 4 / 10 fading, 11 end |
+
+The ADX / notice fade is task `0x217` (pointer at `0x8C2C4530`): on +0x6C, colour +0x70, level +0x74
+(1 = black), step +0x78; `0x8C020F5C` starts one and puts the level back to 0 or 1. Buttons:
+`0x8C2E616C` held, +4 newly pressed (A = 4, Start = 8).
+
+**A skips each screen** (owner, 2026-12-23; hooks `sega_screen`, `notice_screens`): a new press starts
+the fade-out from the level of the moment. Start is left as it was: the scripted runs press it here.
+
+The loader (task `0x7`, update `0x8C0167AC`) does one step (`0x8C016804`) a frame while `0x8C2EB5A4` is
+set and task `0xB` is absent, else up to 20. The files of the next screens load under the SEGA screen
+until about vblank 537, so skipping SEGA early leaves up to 4 s of black. Tried and removed: lowering
+that word around the loader. The main loop (`0x8C014070`) neither draws nor waits for the display while
+it is 0, so ADX and the notice ran past unseen, and loading only ended 1.2 s sooner.

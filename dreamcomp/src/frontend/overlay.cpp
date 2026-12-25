@@ -73,8 +73,10 @@ std::vector<std::string> split(const char* s, char sep) {
 struct DrawMode {
     unsigned w = 0, h = 0, vw = 0, vh = 0;
     bool frame = false;
+    bool small = false;  // the menu at PortInfo::menu_fullscreen_scale
     bool operator==(const DrawMode& o) const noexcept {
-        return w == o.w && h == o.h && vw == o.vw && vh == o.vh && frame == o.frame;
+        return w == o.w && h == o.h && vw == o.vw && vh == o.vh && frame == o.frame &&
+               small == o.small;
     }
     bool operator!=(const DrawMode& o) const noexcept { return !(*this == o); }
 };
@@ -311,6 +313,8 @@ struct Overlay::Impl {
                 layout(mode.w, mode.h, mode.vw, mode.vh);
             else
                 layout_window(mode.w, mode.h);
+            if (!hud_mode.load())
+                size_menu(mode.small);
             laid_out = mode;
             need_render = true;
         }
@@ -660,6 +664,22 @@ struct Overlay::Impl {
             hud->set_window(static_cast<float>(vw), static_cast<float>(vh));
     }
 
+    // Fullscreen with PortInfo::menu_fullscreen_scale: a smaller menu, the paused game around it.
+    void size_menu(bool small) {
+        const float h = static_cast<float>(vis_h);
+        const float least = std::min(1.0f, 640.0f / std::max(1.0f, h));
+        const float scale = small ? std::clamp(ctx.port->menu_fullscreen_scale, least, 1.0f) : 1.0f;
+        context->SetDensityIndependentPixelRatio(h / 720.0f * scale);
+        ui->set_compact(scale < 1.0f);
+    }
+    // Game thread. DREAMCOMP_MENU_SMALL=1: in a window too, for tests.
+    bool small_menu() const {
+        static const bool always = std::getenv("DREAMCOMP_MENU_SMALL") != nullptr;
+        const auto& hc = dream::host::host_controls();
+        return ctx.port && ctx.port->menu_fullscreen_scale < 1.0f && open.load() && !hud_mode.load() &&
+               (always || (hc.fullscreen && hc.fullscreen()));
+    }
+
     // The part of the frame the window shows, as the presenter fits it (present.cpp).
     void layout(unsigned w, unsigned h, unsigned vw, unsigned vh) {
         const auto& o = dream::render::vk::present_options();
@@ -907,7 +927,7 @@ struct Overlay::Impl {
             if (shot_pending)
                 return nullptr;  // the screenshot is taken through draw()
         }
-        const DrawMode mode{vw, vh, vw, vh, false};
+        const DrawMode mode{vw, vh, vw, vh, false, small_menu()};
         changed = take_image(mode);
         if (shown.mode != mode || shown.px.size() != static_cast<std::size_t>(vw) * vh)
             return nullptr;  // not drawn at this size yet (a resize): nothing this frame
@@ -919,7 +939,7 @@ struct Overlay::Impl {
         const bool notice = hint_active() | pillar_active();
         if ((!open.load() && !notice) || !px || w == 0 || h == 0)
             return;
-        const DrawMode mode{w, h, vw, vh, true};
+        const DrawMode mode{w, h, vw, vh, true, small_menu()};
         take_image(mode);
         if (shown.mode != mode || shown.px.empty())
             return;

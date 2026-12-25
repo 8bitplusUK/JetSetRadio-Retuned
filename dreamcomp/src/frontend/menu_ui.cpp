@@ -1151,6 +1151,12 @@ std::string MenuUi::tab_online() {
 
 std::string MenuUi::tab_mods() {
     std::string s;
+    if (cfg_.port && !cfg_.port->extras.empty()) {
+        s += "<div class=\"psection\">Gameplay</div>";
+        for (const auto& e : cfg_.port->extras)
+            s += row_onoff(e.key, e.title, draft_.get_bool(e.key, e.on), e.help, true);
+        s += "<div class=\"psection\">Textures</div>";
+    }
     const std::string pack = draft_.get("texture_pack");
     const auto dir = texture_pack_dir(pack, config_dir_);
     s += row_onoff("texture_pack", "Texture pack", texture_pack_on(pack),
@@ -2264,6 +2270,11 @@ void MenuUi::tick() {
     }
     if (dirty_)
         rebuild();
+}
+
+void MenuUi::set_compact(bool on) {
+    if (doc_)
+        doc_->SetClass("compact", on);
 }
 
 void MenuUi::set_visible(bool on) {

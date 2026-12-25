@@ -50,6 +50,15 @@ std::string texture_file_name(const TextureInfo& info, std::uint64_t hash);
 // The hash a pack file stands for, read from the 16 hex digits between the last '_' and ".png".
 bool parse_texture_file_name(const std::string& file_name, std::uint64_t& hash);
 
+// A program's own change to a decoded texture (dreamcomp): `wants` picks candidates by shape and
+// format, so only those are hashed; `paint` may change the pixels (RGBA8, top level). Set before
+// the window starts; both run on the thread that decodes. A pack's image wins over it.
+struct TexturePainter {
+    bool (*wants)(const TextureInfo& info) = nullptr;
+    void (*paint)(const TextureInfo& info, std::uint64_t hash, std::vector<std::uint32_t>& pixels) = nullptr;
+};
+TexturePainter& texture_painter() noexcept;
+
 // What the texture cache consults on every decode. Inactive (and free) unless a pack or a dump
 // directory has been given.
 class TextureReplacer {

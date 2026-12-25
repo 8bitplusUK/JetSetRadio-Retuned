@@ -13,6 +13,14 @@ The code: `engine/render/src/texture_pack.cpp` (identity, dump, pack index),
 still derived from it. `.gitignore` ignores `texture_dump/` and `texture_packs/`, and
 `python tools/audit.py assets` flags any tracked PNG named like a dumped texture.
 
+## Recolouring from a port's code
+
+`PortInfo::repaints` (2026-12-23) lets a port change a texture when it is decoded: width, height,
+content hash (the same as in a pack's file name) and a function that gets the RGBA8 pixels. The
+code can hold outlines and colours of our own and take the shading from the player's own disc, so
+nothing derived from the game is shipped. A pack's image for the same texture wins, a dump still
+writes the original. With `key` it follows an on / off setting (a row from `PortInfo::extras`).
+
 ## Using it
 
 ### 1. Dump

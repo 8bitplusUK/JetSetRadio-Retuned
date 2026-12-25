@@ -465,3 +465,22 @@ scrollbarvertical sliderbar { background-color: #169fe6; border-radius: 0; }
 	#panel.console .cicon { font-size: 50dp; line-height: 76dp; }
 	#panel.console .ccard { height: 128dp; }
 }
+
+/* ==== fullscreen: the menu at 70 % in the middle, the paused game around it =====================
+   (PortInfo::menu_fullscreen_scale; the dp are smaller there, so the page keeps its 1280 x 720) */
+body.ingame.compact #shade { background-color: rgba(12, 14, 17, 90); }
+body.ingame.compact #panel.console {
+	left: 50%;
+	top: 50%;
+	width: 1280dp;
+	height: 720dp;
+	margin-left: -640dp;
+	margin-top: -360dp;
+	border: 2dp #3a3f46;
+}
+body.ingame.compact #mshade { background-color: rgba(12, 14, 17, 150); }
+body.ingame.compact #modal { left: 50%; width: 590dp; margin-left: -295dp; }
+body.ingame.compact #modal.confirm { width: 460dp; margin-left: -230dp; }
+@media (max-aspect-ratio: 3/2) {
+	body.ingame.compact #panel.console { width: 960dp; margin-left: -480dp; }
+}

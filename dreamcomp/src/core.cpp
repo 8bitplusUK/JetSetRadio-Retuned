@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "dream/render/display_list.h"
+#include "dream/render/texture_pack.h"
 #include "dream/runtime/host_ext.h"
 #include "dream/runtime/pvr/draw_tags.h"
 #include "dream/runtime/system.h"
@@ -61,6 +62,7 @@ namespace dreamcomp {
 namespace {
 
 const PortInfo* g_port = nullptr;
+std::atomic<std::uint32_t> g_repaints_on{0};  // PortInfo::repaints, one bit each
 Settings g_settings;
 // Function-local: the port's generated initialiser may run before this file's globals.
 std::string& port_version_ref() {
@@ -586,6 +588,25 @@ public:
         sharp_2d_ = g_settings.get_bool("sharp_2d", true) &&
                     std::getenv("DREAMCOMP_NO_SHARP_2D") == nullptr;
         apply_presentation();
+        if (g_port && !g_port->repaints.empty()) {
+            update_repaints();
+            auto& painter = dream::render::texture_painter();
+            painter.wants = [](const dream::render::TextureInfo& t) {
+                for (const auto& r : g_port->repaints)
+                    if (r.width == t.width && r.height == t.height)
+                        return true;
+                return false;
+            };
+            painter.paint = [](const dream::render::TextureInfo& t, std::uint64_t hash,
+                               std::vector<std::uint32_t>& pixels) {
+                const auto& all = g_port->repaints;
+                for (std::size_t i = 0; i < all.size() && i < 32; ++i)
+                    if (all[i].hash == hash && all[i].width == t.width && all[i].height == t.height &&
+                        (g_repaints_on.load(std::memory_order_relaxed) >> i & 1u) &&
+                        pixels.size() >= static_cast<std::size_t>(t.width) * t.height)
+                        all[i].paint(pixels.data(), t.width, t.height);
+            };
+        }
         if (g_port && g_port->on_start)
             g_port->on_start(sys, g_settings);
         std::printf("dreamcomp: %s, settings %s%s\n", g_port && g_port->title ? g_port->title : "?",
@@ -631,8 +652,22 @@ public:
                     g_port->keep_4x3(sys);
         if (g_port && g_port->widescreen)
             g_port->widescreen(sys, widescreen() && !keep_4x3_ ? target_aspect() : 4.0f / 3.0f);
+        update_repaints();
         if (g_port && g_port->on_vblank)
             g_port->on_vblank(sys, g_settings);
+    }
+
+    // PortInfo::repaints: which are on, for the thread that decodes textures.
+    static void update_repaints() {
+        if (!g_port || g_port->repaints.empty())
+            return;
+        std::uint32_t on = 0;
+        for (std::size_t i = 0; i < g_port->repaints.size() && i < 32; ++i) {
+            const auto& r = g_port->repaints[i];
+            if (!r.key || g_settings.get_bool(r.key, r.on))
+                on |= 1u << i;
+        }
+        g_repaints_on.store(on, std::memory_order_relaxed);
     }
 
     // Widescreen HUD correction (PortInfo::hud, docs/HUD.md, src/hud.cpp) with the port's and the

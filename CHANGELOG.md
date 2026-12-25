@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.1 (2026-12-25)
+
+Notes: [docs/releases/1.1.1.md](docs/releases/1.1.1.md).
+
+- Grind Boost (Settings > Mods, off by default): while grinding, X adds 20 % speed up to the game's top speed, with sparks and a new stance.
+- Colourful radio (Settings > Mods, on by default): the garage's grey music player in colour.
+- Press A to skip each start-up screen: SEGA, ADX and the graffiti notice.
+- In fullscreen the menu is a smaller panel in the middle, with the paused game around it.
+- Fixed in wide pictures: graffiti screens stretched, song title outside the music player's display; both now stay 4:3.
+
 ## 1.1.0 (2026-12-23)
 
 Notes: [docs/releases/1.1.0.md](docs/releases/1.1.0.md).

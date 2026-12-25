@@ -374,7 +374,9 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
     std::uint64_t hash = 0;
     bool hashed = false;
     const png::Image* replacement = nullptr;
-    if (replacer_.active() && !rendered_into(e.info)) {
+    const TexturePainter& painter = texture_painter();
+    const bool paint = painter.wants && painter.paint && painter.wants(e.info);
+    if ((replacer_.active() || paint) && !rendered_into(e.info)) {
         const auto t0 = std::chrono::steady_clock::now();
         hashed = texture_hash(e.info, vram_, vram_size_, palette_, hash);
         replacer_.hash_ms +=
@@ -416,6 +418,8 @@ VkDescriptorSet TextureCache::get(VkCommandBuffer cmd, std::uint32_t tcw, std::u
         }
         if (hashed)
             replacer_.dump(e.info, hash, pixels);
+        if (hashed && paint && !replacement)
+            painter.paint(e.info, hash, pixels);
     }
     // The rest of a mipmapped texture's chain (dreamcomp), down to 8x8: level l is the texture
     // of half the size again, which mipmap_base_offset places in the chain.

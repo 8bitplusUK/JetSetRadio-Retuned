@@ -104,7 +104,12 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
          # inside known functions, reached through P1 jumps
          0x0C049004,  # called 10 times
          0x0C0C4F0C,  # called 88 times
-         0x0C0C4F1A]  # called 88 times
+         0x0C0C4F1A,  # called 88 times
+         # iteration 9 (2026-12-23): owner session work/play-boost2.log (17 min, 0 traps): a task
+         # callback (`jsr @r0` at 0x0C04B4D6, pointer at 0x8C04B1B8) and entries inside it and
+         # inside the switch at 0x0C0E6DC8
+         0x0C04B5E4,  # called 213 times
+         0x0C04B618, 0x0C04B634, 0x0C0E6E08, 0x0C0E6E18]
 
 # The stage map (task 0x21C), the garage's SYSTEM menu (task 0x21D) and the memory card screen (load and save, task 0x21F) are
 # made here: src/jetsetradio.cpp gives them the 4:3 view before they build their first frame
@@ -134,3 +139,12 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
 0x8C23714C = "model_b"
 0x8C2372C8 = "model_c"
 0x8C295AA8 = "model_d"
+# Grind Boost (setting `grind_boost`, 2026-12-23, docs/GAME-INTERNALS.md "Grinding"): the step that
+# updates the speed on a rail, and the two that place and draw the star at a skate.
+0x8C020BBC = "grind_speed"
+0x8C03EFB4 = "player_pose"
+0x8C0446B4 = "grind_spark@entry"
+0x8C044874 = "grind_star"
+# A skips each start-up screen (2026-12-23, docs/GAME-INTERNALS.md "Start-up screens").
+0x8C01751C = "sega_screen@entry"
+0x8C024B6C = "notice_screens@entry"

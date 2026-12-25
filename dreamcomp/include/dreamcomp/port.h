@@ -14,6 +14,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace dream {
 class System;
@@ -58,6 +59,10 @@ struct PortInfo {
     // Hold the game (clock, sound, logic) while the in-game menu is open (dreamcomp). The HUD
     // editor is not the menu: it keeps the game running and has its own pause.
     bool pause_in_menu = false;
+    // The in-game menu's size while the game is fullscreen (dreamcomp): below 1 it is drawn that
+    // much smaller, body gets the class "compact" and port.rcss places the panel over the game.
+    // Never so small that its 720 dp come out under 640 pixels. In a window: always 1.
+    float menu_fullscreen_scale = 1.0f;
     // Attach the Dreamcast mouse and keyboard (engine --kbm) whenever the game is played in a window
     // -- double-clicked, --launcher or --window -- for a game that supports them natively
     // (Outtrigger). A --kbm / --mouse-port / --keyboard-port flag on the command line still wins.
@@ -131,6 +136,29 @@ struct PortInfo {
     // The port can draw its cel-shading outlines thicker: the menu's Display page then offers the
     // setting `outline` (times the game's own thickness, 1 to 3). The port reads it each vblank.
     bool outline = false;
+
+    // Changes to the game itself that the port offers (its hooks do the work): one on / off row
+    // each at the top of the menu's Mods page. The port reads the setting `key` each vblank; it
+    // changes at once. Off unless the player turns it on, or `on` says otherwise.
+    struct Extra {
+        const char* key;
+        const char* title;
+        const char* help;  // RML
+        bool on = false;   // the default; the port reads the setting with the same one
+    };
+    std::vector<Extra> extras;
+
+    // Textures the port recolours when they are decoded, known by shape and content hash
+    // (docs/TEXTURE-PACKS.md); a texture pack's image wins. `paint` gets RGBA8 pixels. Only while
+    // the on / off setting `key` is on (nullptr: always); a change shows at the next decode.
+    struct Repaint {
+        std::uint32_t width, height;
+        std::uint64_t hash;
+        void (*paint)(std::uint32_t* pixels, std::uint32_t width, std::uint32_t height);
+        const char* key = nullptr;
+        bool on = true;  // the setting's default
+    };
+    std::vector<Repaint> repaints;
 
     // Anything else the port wants each vblank (cheats, debug overlays...).
     void (*on_vblank)(dream::System& sys, Settings& settings) = nullptr;

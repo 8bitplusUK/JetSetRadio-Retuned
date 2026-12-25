@@ -331,6 +331,11 @@ const png::Image* TextureReplacer::find(const TextureInfo& info, std::uint64_t h
     return &scratch_;
 }
 
+TexturePainter& texture_painter() noexcept {
+    static TexturePainter painter;
+    return painter;
+}
+
 void TextureReplacer::dump(const TextureInfo& info, std::uint64_t hash,
                            const std::vector<std::uint32_t>& pixels) {
     if (dump_dir_.empty() || !dumped_.insert(hash).second)
