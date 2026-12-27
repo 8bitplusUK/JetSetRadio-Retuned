@@ -570,7 +570,15 @@ struct Live {
             last_tags.resolve(pvr_.ta.tags);
         const bool tagged = !last_tags.chunks.empty();
         const dream::fenv::HostScope host_fp;
-        last_stream = stream;  // kept so F11 can write the list that drew what is on screen
+        // A picture drawn into a texture (dreamcomp) is no picture for the screen: it goes to video
+        // memory as it is, without the port's changes, and is neither shown nor blended.
+        dream::render::TextureTarget texture;
+        const bool to_texture =
+            &stream == &pvr_.ta.stream &&
+            dream::render::describe_texture_target(pvr_.reg_block(), dream::mem::DcMemory::kVramSize,
+                                                   texture);
+        if (!to_texture)
+            last_stream = stream;  // kept so F11 can write the list that drew what is on screen
         decoder.reset();
         decoder.feed_stream(stream.data(), stream.size(), tagged ? &last_tags : nullptr);
         // The plane the whole frame sits on is not in the stream: the title writes it into the
@@ -579,7 +587,8 @@ struct Live {
         if (dream::render::add_background(decoder.frame(), pvr_.reg_block(), memory_.vram(),
                                           dream::mem::DcMemory::kVramSize))
             ++backgrounds;
-        for (auto* e : dream::host::extensions()) e->on_frame(decoder.frame());
+        if (!to_texture)
+            for (auto* e : dream::host::extensions()) e->on_frame(decoder.frame());
         const dream::render::Frame& frame = decoder.frame();
         // PT_ALPHA_REF: the punch-through threshold the guest chose, which changes per scene.
         geometry.alpha_ref = static_cast<float>(pvr_.reg(0x11C) & 0xFFu) / 255.0f;
@@ -608,6 +617,10 @@ struct Live {
             ++palette_changes;
         // TEXT_CONTROL (0x5F80E4) bits 0-4: the stride-select texture width in 32-texel units.
         renderer.textures().set_stride_width((pvr_.reg_block()[0xE4 / 4] & 0x1Fu) * 32u);
+        if (to_texture) {
+            draw_texture(frame, texture);
+            return;
+        }
         if (interpolate) {
             blender.wait();  // a blend nobody waited for still reads the frames
             blend_due = false;
@@ -689,6 +702,33 @@ struct Live {
         log_picture(true);
     }
 
+    // The guest reads the result from video memory (Jet Set Radio saves the player's graffiti that
+    // way), so it is drawn at the console's own resolution and waited for.
+    void draw_texture(const dream::render::Frame& frame, const dream::render::TextureTarget& t) {
+        const std::uint32_t w = std::max(kGuestWidth, t.width), h = std::max(kGuestHeight, t.height);
+        if (texture_off.width() < w || texture_off.height() < h) {
+            vkDeviceWaitIdle(window.context().device());
+            if (!texture_off.create(window.context(), w, h)) {
+                std::fprintf(stderr, "render to texture: %s\n", texture_off.error().c_str());
+                return;
+            }
+        }
+        dream::render::vk::FrameGeometry g = geometry;
+        g.left = g.top = 0.0f;
+        g.width = static_cast<float>(texture_off.width());
+        g.height = static_cast<float>(texture_off.height());
+        const std::uint32_t* px =
+            texture_off.render(renderer, frame, g) ? texture_off.pixels() : nullptr;
+        if (!px)
+            return;
+        dream::render::encode_texture_target(t, px, texture_off.width(), texture_off.height(),
+                                             memory_.vram());
+        renderer.textures().invalidate_range(t.address, t.address + t.stride * t.height);
+        if (texture_renders++ < 8)
+            std::printf("render to texture: %ux%u at %06x, format %u, frame %llu\n", t.width, t.height,
+                        t.address, t.pack, static_cast<unsigned long long>(guest_frame));
+    }
+
     // DREAM_PICTURE_LOG=FILE (dreamcomp): a 64x36 thumbnail of every picture, the blended one and
     // the real one, and one record per vblank saying which was shown, to look for flicker
     // (tools/flicker.py). Records: 'R' or 'B', guest frame, 64*36*3 bytes; 'P', guest frame, kind.
@@ -739,6 +779,8 @@ struct Live {
     // Where the frame went, and optionally the frame itself. The address is always worked out,
     // because presentation needs to know which buffer holds what the renderer drew.
     void write_back() {
+        if ((pvr_.reg(0x060) >> 24) & 1u)
+            return;  // a still redrawn while the registers point at a texture
         dream::render::FramebufferInfo display;
         std::uint32_t w = kGuestWidth, h = kGuestHeight;
         if (dream::render::describe_framebuffer(pvr_.reg_block(), display)) {
@@ -793,6 +835,8 @@ struct Live {
         retarget();
         update_counter(guest_cycles);
         pump_menu();
+        // Fullscreen play needs no pointer; the menus do (dreamcomp).
+        window.set_pointer_hidden(window.fullscreen() && !overlay_open() && !menu.is_open());
 
         dream::render::FramebufferInfo fb;
         const bool described = dream::render::describe_framebuffer(pvr_.reg_block(), fb);
@@ -1376,6 +1420,8 @@ struct Live {
     std::uint64_t last_render_frame = 0;
     bool interp_fresh = false;  // interp_off belongs to the latest render (not after a cut)
     dream::render::vk::Offscreen interp_off;
+    dream::render::vk::Offscreen texture_off;  // renders to texture, made on the first one
+    std::uint64_t texture_renders = 0;
     dream::render::Frame prev_frame, current_frame, interp_frame;
     dream::render::BlendStats blend_stats;
     bool blend_ok = false, blend_due = false;  // a blend was started and not taken yet

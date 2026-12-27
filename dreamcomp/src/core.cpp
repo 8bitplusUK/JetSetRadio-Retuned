@@ -650,6 +650,7 @@ public:
         follow_window();
         keep_4x3_ = widescreen() && g_port->widescreen_anamorphic && g_port->keep_4x3 &&
                     g_port->keep_4x3(sys);
+        black_sides_ = keep_4x3_ && g_port->black_sides && g_port->black_sides(sys);
         if (g_port && g_port->widescreen)
             g_port->widescreen(sys, widescreen() && !keep_4x3_ ? target_aspect() : 4.0f / 3.0f);
         update_repaints();
@@ -678,7 +679,7 @@ public:
         if (sharp_2d_)
             sharpened_ += sharpen_2d(frame);
         if (keep_4x3_) {
-            hud::fit_4x3(frame, target_aspect());
+            hud::fit_4x3(frame, target_aspect(), black_sides_);
             return;
         }
         if (!g_port || !g_port->hud.enabled)
@@ -1002,6 +1003,7 @@ private:
     unsigned settle_ = 0;
     std::uint64_t hud_corrected_ = 0;
     bool keep_4x3_ = false;  // PortInfo::keep_4x3, as of the last vblank
+    bool black_sides_ = false;
     std::atomic<long long> pillar_ms_{-1000000};  // last frame with 4:3 art kept (ms)
     std::uint64_t sharpened_ = 0;
     bool sharp_2d_ = true;

@@ -101,6 +101,8 @@ public:
     // Borderless fullscreen on the window's display (dreamcomp). Alt+Enter toggles it in poll().
     void set_fullscreen(bool on) noexcept;
     bool fullscreen() const noexcept { return fullscreen_; }
+    // Hides the mouse pointer over the window (dreamcomp). Cheap to call at every vblank.
+    void set_pointer_hidden(bool yes) noexcept;
     // Refresh rate of the display the window is on, in Hz; 0 when unknown (dreamcomp).
     float refresh_rate() const noexcept;
     // The display's vblank grid (dreamcomp): the time of a recent vblank and the refresh period,
@@ -254,6 +256,7 @@ private:
     struct EventQueue;
     std::shared_ptr<EventQueue> queue_;  // events pumped for poll() in threaded mode
     bool fullscreen_ = false;
+    bool pointer_hidden_ = false;
     std::string error_;
 
     // One binding resolved to the codes SDL actually compares against.

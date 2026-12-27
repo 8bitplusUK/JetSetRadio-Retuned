@@ -320,3 +320,32 @@ TEST_CASE("framebuffer: a written frame lands where the render target says") {
     REQUIRE(decode_framebuffer(display, vram.data(), vram.size(), pixels));
     CHECK(pixels[0] == 0xFFF8FCF8u);
 }
+
+TEST_CASE("framebuffer: a render to texture is told by the 64-bit view and keeps its alpha") {
+    std::vector<u32> words(0x2000 / 4, 0);
+    words[0x060 / 4] = 0x00000100u;  // the screen: 32-bit view
+    words[0x048 / 4] = 2u;           // ARGB4444
+    words[0x04C / 4] = 1u;           // eight bytes a row
+    words[0x068 / 4] = 1u << 16;     // two pixels wide
+    words[0x06C / 4] = 1u << 16;     // two rows
+    TextureTarget t;
+    CHECK_FALSE(describe_texture_target(words.data(), 4096, t));
+    words[0x060 / 4] |= 0x01000000u;
+    REQUIRE(describe_texture_target(words.data(), 4096, t));
+    CHECK(t.address == 0x100u);
+    CHECK(t.width == 2u);
+    CHECK(t.height == 2u);
+    CHECK(t.stride == 8u);
+
+    // A larger picture is cut, not scaled: the texture is its top left.
+    std::vector<std::uint8_t> vram(4096, 0xEE);
+    const std::vector<u32> px{0x800000FFu, 0x0000FF00u, 1u, 0xFFFF0000u, 0xFFFFFFFFu, 1u};
+    encode_texture_target(t, px.data(), 3, 2, vram.data());
+    const auto at = [&](std::size_t i) { return vram[i] | (vram[i + 1] << 8); };
+    CHECK(at(0x100) == 0x8F00);
+    CHECK(at(0x102) == 0x00F0);
+    CHECK(at(0x104) == 0xEEEE);  // past the row: left alone
+    CHECK(at(0x108) == 0xF00F);
+    CHECK(at(0x10A) == 0xFFFF);
+    CHECK_FALSE(describe_texture_target(words.data(), 0x104, t));  // outside video memory
+}

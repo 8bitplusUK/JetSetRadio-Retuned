@@ -412,6 +412,32 @@ TEST_CASE("track: a camera that stands still is not sent away by a far, flat sce
     CHECK(s.travel < 5.0f);
 }
 
+TEST_CASE("track: things that drift by less than a pixel do not pull the camera off") {
+    Frame a, b;
+    a.draws = b.draws = {{}};
+    // The camera moves 0.4 units forward. A third of the things move a little by themselves as well.
+    constexpr float kAhead = 0.4f, kFocal = 417.0f;
+    for (std::uint32_t n = 0; n < 18; ++n)
+        for (Frame* f : {&a, &b}) {
+            const auto first = static_cast<std::uint32_t>(f->points.size());
+            for (int k = 0; k < 4; ++k) {
+                const float w = 20.0f + 7.0f * (n % 5) + 2.0f * k, now = f == &a ? w : w - kAhead;
+                float x = (-0.6f + 0.07f * n + 0.05f * (k & 1)) * w;
+                const float y = (-0.4f + 0.15f * (n % 6) + 0.05f * (k >> 1)) * w;
+                if (n % 3 == 0 && f == &b)
+                    x += 0.7f * w / kFocal;  // about 0.7 pixels
+                f->points.push_back({320.0f + kFocal * x / now, 240.0f + kFocal * y / now, 1.0f / now});
+            }
+            f->draws.push_back({100 + n, first, 4});
+        }
+    std::vector<TrackedVertex> t;
+    TrackStats s;
+    track_vertices(a, b, t, s);
+    REQUIRE(s.camera);
+    CHECK(s.travel == doctest::Approx(kAhead).epsilon(0.002));
+    CHECK(s.turn < 0.002f);
+}
+
 TEST_CASE("track: an object that has faded in is found in the list it left") {
     Frame a, b;
     tri(a, 1, 100, 100, 0);

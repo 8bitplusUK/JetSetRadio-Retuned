@@ -115,6 +115,7 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
 // the centre, so the whole screen keeps its proportions. Untextured layers (pieces at one 1/w)
 // that reach both sides of the 640-wide screen are backgrounds: their vertices on or past a side
 // go to the picture's edge instead, so flat colours fill the width and not black bars.
-void fit_4x3(dream::render::Frame& frame, float aspect);
+// With `black_sides` the sides are covered: art the game parks beside its 4:3 screen stays unseen.
+void fit_4x3(dream::render::Frame& frame, float aspect, bool black_sides = false);
 
 }  // namespace dreamcomp::hud

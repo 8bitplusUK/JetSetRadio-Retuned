@@ -225,9 +225,19 @@ left it. `--rtc-seed` therefore gives the same character every time; `JSR_TITLE_
 **The recorded run is the best test there is of the maths** (2026-12-27): the player's place must equal
 Flycast's to the last bit at every step. Until then our games started with the wrong rounding mode
 (dreamcomp `engine/docs/boot-state.md`), the first step was already off in the last digits and the character ended
-in a wall by the EXIT sign; rivals in races ran with the same wrong sums (one still left his route after the fix: open). Now 2,258 of 2,258 steps are equal,
+in a wall by the EXIT sign; rivals in races ran with the same wrong sums (another cause as well: "Rivals"). Now 2,258 of 2,258 steps are equal,
 random numbers too, with any character and with `smooth60`. Test: the player's place logged at each vblank here and in
 Flycast (by its `flycast.lua`), compared step by step.
+
+## The player's own graffiti
+
+Saved to the memory card as `JETSET___SMA` / `LAR` / `XLA` (128x128, 256x128, 512x128). Large, read from a file the
+game wrote: 128-byte header, one icon (data from 0x280), a text length and "YOURS", a second text, then just before the
+picture a mask of one bit per pixel (width x height / 8 bytes, lowest bit = leftmost pixel, 1 = painted), a 32-bit
+length, and an ordinary JPEG. The bytes after the JPEG are left over from memory. The same order holds for the other sizes.
+The game draws the design into a texture (ARGB4444, `FB_W_SOF1` bit 24), reads it back from video memory and makes the
+JPEG and the mask from it. Until 1.1.3 the engine did not write such pictures back: black JPEG, empty mask (GitHub issue 1).
+In the list they are green squares marked E after the game's own.
 
 ## Grind City (2026-12-26)
 
@@ -235,3 +245,16 @@ Flycast (by its `flycast.lua`), compared step by step.
   the word behind it for stage 4, a saved return address. The console's is `0x8C......` (negative: no loop), ours
   `0x0C......`. Hook `nearest_spot` answers 0. The general cause stays: the translator emits return addresses
   without bit 31 (`emit.cpp`, `c.pr = pc + 4`).
+
+## Rivals (2026-12-27)
+
+In the boss tag fights the three rivals are tasks `0x6B` to `0x6D`, on the player's own step (`0x8C0199B4`). Each waits at a
+spot until the player comes near, then skates the same route each time, probably recorded input (not traced). **Each has an
+unseen camera and steers by it**, so the follow-camera routines run once for every skater (r4 camera, r5 skater;
+`0x8C0204F8` gets only the camera). Our right-stick hooks turned all of them: a few hundredths of a unit at first, a wall or
+the water some seconds later. Now they only act for task `0x6A` (`own_camera`). **Any hook on player code must ask whose
+step it is.** Rivals that run together push each other a little; one alone keeps to the route as well.
+
+Test: Poison Jam (stage 1, section 2) with `work/tools-path/save-poison-jam.bin`, `JSR_PATH_LOG=1` (lines `r`),
+`JSR_PLAYER_WAY=file` moves the player along a given route; `flycast-rivals.lua` plays the same fight in Flycast, `cmpr.py`
+compares. As a group all three equal Flycast's within the log's 0.02 units; with the stick held all fight long nothing changes.

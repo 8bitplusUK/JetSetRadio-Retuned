@@ -278,4 +278,53 @@ bool encode_framebuffer(const FramebufferInfo& info, const std::uint32_t* rgba,
     return true;
 }
 
+bool describe_texture_target(const std::uint32_t* pvr_regs, std::size_t vram_size,
+                             TextureTarget& out) {
+    out = TextureTarget{};
+    if (((pvr_regs[kFbWSof1] >> 24) & 1u) == 0)
+        return false;
+    const u32 ctrl = pvr_regs[kFbWCtrl];
+    out.pack = ctrl & 7u;
+    if (out.pack > 6)
+        return false;
+    out.kval = (ctrl >> 8) & 0xFFu;
+    out.threshold = (ctrl >> 16) & 0xFFu;
+    out.address = pvr_regs[kFbWSof1] & 0x007FFFFCu;
+    out.width = ((pvr_regs[kFbXClip] >> 16) & 0x7FFu) + 1u;
+    out.height = ((pvr_regs[kFbYClip] >> 16) & 0x3FFu) + 1u;
+    out.stride = (pvr_regs[kFbWLineStride] & 0x1FFu) * 8u;
+    if (out.stride == 0)
+        out.stride = out.width * out.bytes_per_pixel();
+    // A row wider than the stride would run into the next one.
+    out.width = std::min(out.width, out.stride / out.bytes_per_pixel());
+    return out.width != 0 && out.address + static_cast<std::size_t>(out.stride) * out.height <= vram_size;
+}
+
+void encode_texture_target(const TextureTarget& t, const std::uint32_t* rgba, std::uint32_t src_width,
+                           std::uint32_t src_height, std::uint8_t* vram) {
+    const u32 w = std::min(t.width, src_width), h = std::min(t.height, src_height);
+    const u32 bpp = t.bytes_per_pixel();
+    for (u32 y = 0; y < h; ++y) {
+        const u32* in = rgba + static_cast<std::size_t>(y) * src_width;
+        std::uint8_t* at = vram + t.address + static_cast<std::size_t>(y) * t.stride;
+        for (u32 x = 0; x < w; ++x, at += bpp) {
+            const u32 r = in[x] & 0xFFu, g = (in[x] >> 8) & 0xFFu, b = (in[x] >> 16) & 0xFFu,
+                      a = in[x] >> 24;
+            u32 v = 0;
+            switch (t.pack) {
+                case 0:
+                case 3: {
+                    const bool top = t.pack == 0 ? (t.kval & 0x80u) != 0 : a >= t.threshold;
+                    v = (top ? 0x8000u : 0u) | ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+                    break;
+                }
+                case 1: v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3); break;
+                case 2: v = ((a >> 4) << 12) | ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4); break;
+                default: v = ((t.pack == 6 ? a : t.kval) << 24) | (r << 16) | (g << 8) | b; break;
+            }
+            std::memcpy(at, &v, bpp);
+        }
+    }
+}
+
 }  // namespace dream::render

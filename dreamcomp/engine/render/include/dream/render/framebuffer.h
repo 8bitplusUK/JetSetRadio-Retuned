@@ -75,4 +75,22 @@ bool encode_framebuffer(const FramebufferInfo& info, const std::uint32_t* rgba,
                         std::uint32_t src_width, std::uint32_t src_height, std::uint8_t* vram,
                         std::size_t vram_size);
 
+// A render whose result is a texture (dreamcomp). FB_W_SOF1 bit 24 chooses the 64-bit view of video
+// memory, the one textures live in, and a screen is always written through the 32-bit one, so that
+// bit alone tells a render to texture from double buffering.
+struct TextureTarget {
+    std::uint32_t address = 0;  // in the 64-bit view, as a texture's own address
+    std::uint32_t width = 0, height = 0;
+    std::uint32_t stride = 0;  // bytes from one row to the next
+    std::uint32_t pack = 0;    // FB_W_CTRL's pixel format, 0 to 6
+    std::uint32_t kval = 0, threshold = 0;
+    std::uint32_t bytes_per_pixel() const noexcept { return pack == 4 ? 3u : pack > 4 ? 4u : 2u; }
+};
+// False when the registers describe a render to the screen, or a target outside video memory.
+bool describe_texture_target(const std::uint32_t* pvr_regs, std::size_t vram_size, TextureTarget& out);
+// Writes the top left of a picture drawn at the console's own resolution into the texture, with
+// its alpha where the format has any.
+void encode_texture_target(const TextureTarget& target, const std::uint32_t* rgba,
+                           std::uint32_t src_width, std::uint32_t src_height, std::uint8_t* vram);
+
 }  // namespace dream::render

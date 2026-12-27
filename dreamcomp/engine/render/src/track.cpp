@@ -307,6 +307,27 @@ Rigid common_motion(const std::vector<Pair>& pairs) {
             return Rigid{};
     }
     best.ok = agree * 4 >= pairs.size();
+    // Things that move a little by themselves pass for scenery within a pixel and pull the fit off
+    // by a tenth of a unit: enough, near the camera, to put a floor in front of what is painted on
+    // it. So it is fitted again to the half that agrees best: what really stands still agrees far
+    // better than anything else.
+    std::vector<double> off(pairs.size()), sorted;
+    for (int pass = 0; pass < 6 && agree >= 48; ++pass) {
+        sorted.clear();
+        for (std::size_t i = 0; i < pairs.size(); ++i)
+            if ((off[i] = miss(best, pairs[i])) < 1.0)
+                sorted.push_back(off[i]);
+        if (sorted.size() < 48)
+            break;
+        const auto middle = sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 2);
+        std::nth_element(sorted.begin(), middle, sorted.end());
+        const double limit = std::max(*middle, 0.02);
+        for (std::size_t i = 0; i < pairs.size(); ++i) use[i] = off[i] <= limit;
+        Rigid finer = best;
+        if (!solve(pairs, use, finer))
+            break;
+        best = finer;
+    }
     // Points far away and nearly on one plane say little about the camera's own place: the fit can
     // put it anywhere. A jump, with most of the scene within a pixel of where it was, is no jump.
     if (dist(best.old({0, 0, 0}), {0, 0, 0}) > kJump || dist(best.old({0, 0, 1}), {0, 0, 1}) > kJump) {

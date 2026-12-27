@@ -125,6 +125,13 @@ function Invoke-LongStep {
     Write-Host ("`r   Done in {0:mm\:ss}.{1}" -f $clock.Elapsed, (" " * 40))
     if ($p.ExitCode -ne 0) {
         Write-Host ""
+        # The error itself: Ninja lets other files finish first, so it is not among the last lines.
+        $lines = (Read-SharedText $Log) -split "`r?`n"
+        $bad = @($lines | Select-String -Pattern '^FAILED: |\berror( [A-Z]+\d+)?:' | Select-Object -First 6)
+        foreach ($b in $bad) {
+            $text = $b.Line.Trim()
+            Write-Host "   $($text.Substring(0, [math]::Min(300, $text.Length)))" -ForegroundColor Red
+        }
         Write-Host "   The last lines of the log ($Log):" -ForegroundColor Yellow
         (Read-SharedText $Log) -split "`r?`n" | Select-Object -Last 30 | ForEach-Object { Write-Host "   $_" }
         (Read-SharedText $err) -split "`r?`n" | Select-Object -Last 15 | ForEach-Object { Write-Host "   $_" }
@@ -261,15 +268,22 @@ if (-not $Llvm) {
 $env:PATH = "$Llvm;$env:PATH"
 Write-Note "Compiler: $((& (Join-Path $Llvm 'clang-cl.exe') --version | Select-Object -First 1))"
 
+# Every CMake on this PC is looked at, not only the first on the PATH: some copies (MSYS2, other
+# toolchains) come without cmcldeps.exe, and Ninja then cannot compile Windows resource files:
+# "fatal error RC1107" (GitHub issues 2 and 3).
 function Find-CMake {
-    $c = Get-Command cmake.exe -ErrorAction SilentlyContinue
-    if (-not $c) {
-        $std = Join-Path $env:ProgramFiles "CMake\bin\cmake.exe"
-        if (Test-Path -LiteralPath $std) { $env:PATH = "$(Split-Path -Parent $std);$env:PATH"; $c = Get-Command cmake.exe }
+    $cands = @(Get-Command cmake.exe -All -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    $cands += Join-Path $env:ProgramFiles "CMake\bin\cmake.exe"
+    $cands += Join-Path $Vs "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+    foreach ($c in ($cands | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $c)) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $c) "cmcldeps.exe"))) {
+            Write-Note "Passed over (incomplete, no cmcldeps.exe): $c"
+            continue
+        }
+        $v = (& $c --version 2>$null | Select-Object -First 1)
+        if ($v -match "(\d+\.\d+)" -and [version]$matches[1] -ge $MinCMake) { return $c }
     }
-    if (-not $c) { return $null }
-    $v = (& $c.Source --version | Select-Object -First 1)
-    if ($v -match "(\d+\.\d+)" -and [version]$matches[1] -ge $MinCMake) { return $c.Source }
     return $null
 }
 $CMake = Find-CMake

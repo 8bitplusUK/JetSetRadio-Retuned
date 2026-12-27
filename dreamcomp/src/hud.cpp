@@ -8,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 #include <unordered_map>
+#include <utility>
 
 #include "dream/render/display_list.h"
 
@@ -479,7 +480,7 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
     }
 }
 
-void fit_4x3(dream::render::Frame& frame, float aspect) {
+void fit_4x3(dream::render::Frame& frame, float aspect, bool black_sides) {
     const float k = (4.0f / 3.0f) / aspect;
     constexpr float kSlack = 0.5f;  // art ending on the last pixel column counts as reaching it
     auto background = [&](const dream::render::Polygon& p) {
@@ -522,6 +523,26 @@ void fit_4x3(dream::render::Frame& frame, float aspect) {
                     x = 320.0f + (x - 320.0f) * k;
             }
         }
+    if (!black_sides || k >= 1.0f)
+        return;
+    constexpr float kFront = 60000.0f;  // 1/w: nearer than anything a game draws
+    const float edge = 320.0f - 320.0f * k;
+    for (const float x0 : {-64.0f, 640.0f - edge}) {
+        const float x1 = x0 < 0.0f ? edge : 704.0f;
+        dream::render::Polygon p;
+        p.first = static_cast<std::uint32_t>(frame.vertices.size());
+        p.count = 4;
+        p.isp = 7u << 29;                                 // depth test: always
+        p.tsp = (1u << 29) | (2u << 22) | (1u << 20);     // replaces what is there, no fog, alpha used
+        for (const auto& [x, y] : {std::pair{x0, -64.0f}, std::pair{x1, -64.0f}, std::pair{x0, 544.0f},
+                                  std::pair{x1, 544.0f}}) {
+            dream::render::Vertex v;
+            v.x = x, v.y = y, v.z = kFront;
+            v.base = 0xFF000000u;
+            frame.vertices.push_back(v);
+        }
+        frame.lists[static_cast<std::size_t>(dream::render::ListType::Translucent)].push_back(p);
+    }
 }
 
 }  // namespace dreamcomp::hud

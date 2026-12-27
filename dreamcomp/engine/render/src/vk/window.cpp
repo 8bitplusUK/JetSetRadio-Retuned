@@ -761,6 +761,18 @@ void Window::set_fullscreen(bool on) noexcept {
     // The swapchain follows on the next acquire (out of date) or present (suboptimal).
 }
 
+void Window::set_pointer_hidden(bool yes) noexcept {
+    if (!window_ || yes == pointer_hidden_)
+        return;
+    pointer_hidden_ = yes;
+    // The pointer, too, belongs to the thread that pumps the events.
+    const SDL_MainThreadCallback set = yes ? [](void*) { SDL_HideCursor(); } : [](void*) { SDL_ShowCursor(); };
+    if (threaded_ && !SDL_IsMainThread())
+        SDL_RunOnMainThread(set, nullptr, false);
+    else
+        set(nullptr);
+}
+
 // ---- mouse and keyboard devices (dreamcomp) ----------------------------------------------------
 
 void Window::set_mouse_captured(bool on) noexcept {

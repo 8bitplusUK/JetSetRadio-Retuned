@@ -125,6 +125,13 @@ bool screen_4x3(dream::System& sys) {
            sys.memory.read32(kTasks + 4u * kMusicPlayerTask) != 0;
 }
 
+// The graffiti pages park unused keys beside the screen; saving one is the card screen, whose
+// background goes on to the sides.
+bool screen_black_sides(dream::System& sys) {
+    return sys.memory.read32(kTasks + 4u * kGraffitiTask) != 0 &&
+           sys.memory.read32(kTasks + 4u * kCardScreenTask) == 0;
+}
+
 // Culling at the sides (owner, 2026-12-21: scenery and objects vanish at 21:9). The game decides
 // what is in view from the camera's horizontal angle, a 65536-per-turn word at +28 that stays the
 // 4:3 one: 0x8C0C2FC8 (camera in r4) turns it into the left and right edges of the scenery's view,
@@ -179,7 +186,10 @@ constexpr std::uint32_t kSlots = 0x2000u;
 std::bitset<kSlots> g_slots;
 std::uint32_t g_slot_end = 0;
 
-void set_object(std::uint32_t object) {
+void close_model(dream::Memory& m, bool drawn = true);
+
+void set_object(dream::Memory& m, std::uint32_t object) {
+    close_model(m);
     auto& tags = dream::pvr::draw_tags();
     g_object = object;
     if (g_slot_end)
@@ -195,10 +205,14 @@ void set_object(std::uint32_t object) {
 // transform its vertices into the buffer at *0x8C32FA20 and then copy them from there into strips.
 constexpr std::uint32_t kVertexBuffer = 0x8C32FA20u;
 std::uint32_t g_model = 0, g_model_draw = 0;
+std::uint32_t g_slot_size = 16, g_slot_place = 0;  // of the function drawing it, see close_model()
 
-bool tag_model(const dream::sh4::Ctx& c) {
+bool tag_model(const dream::sh4::Ctx& c, dream::Memory& m, std::uint32_t stride, std::uint32_t at) {
     auto& tags = dream::pvr::draw_tags();
     if (tags.enabled) {
+        close_model(m);
+        g_slot_size = stride;
+        g_slot_place = at;
         g_model = c.r[4];
         g_model_draw = tags.begin(tag_mix(g_object, g_model), /*projected=*/true);
     }
@@ -209,15 +223,22 @@ bool tag_model(const dream::sh4::Ctx& c) {
 // chunk: type (0xFF ends the list), size in words, first slot, number of vertices. `stride` is a
 // slot's size and `at` where x, y and 1 / distance are in it. A model out of view returns before
 // transforming anything (r0 != 0).
-void untag_model(const dream::sh4::Ctx& c, dream::Memory& m, std::uint32_t stride,
-                 std::uint32_t at) {
+//
+// Now and then the console switches threads inside a model function, and the engine then finishes it by
+// another way, without the hook at its end: about one model in 1,500.
+// Such a model had no points, and in the picture half way it moved a little differently from what
+// lies on it: the garage's floor covered the artwork painted on it. So the next model or object
+// closes one that is still open. Models are never drawn inside one another, and until the next one
+// the buffer still holds this one's vertices.
+void close_model(dream::Memory& m, bool drawn) {
     auto& tags = dream::pvr::draw_tags();
-    if (!tags.enabled)
+    if (!tags.enabled || !g_model_draw)
         return;
+    const std::uint32_t stride = g_slot_size, at = g_slot_place;
     const auto in_ram = [](std::uint32_t a) { return (a & 0x1F000000u) == 0x0C000000u; };
     const std::uint32_t buffer = m.read32(kVertexBuffer);
     std::uint32_t chunk = in_ram(g_model) ? m.read32(g_model) : 0;
-    if (tags.keep_points && g_model_draw && c.r[0] == 0 && in_ram(chunk) && in_ram(buffer)) {
+    if (tags.keep_points && drawn && in_ram(chunk) && in_ram(buffer)) {
         for (unsigned guard = 0; guard < 64 && in_ram(chunk); ++guard) {
             const std::uint32_t head = m.read32(chunk), slots = m.read32(chunk + 4);
             if ((head & 0xFFFFu) == 0xFFu)
@@ -653,7 +674,7 @@ struct GrindBoost {
             for (std::uint32_t i = 0; i < 16; ++i)
                 dreamcomp::write_f32(m, task + 0x2Cu + 4u * i, t[i]);
             if (dream::pvr::draw_tags().enabled)
-                set_object(0x00F00000u | (s.id & 0x3FFFu) << 2 | (object & 3u));
+                set_object(m, 0x00F00000u | (s.id & 0x3FFFu) << 2 | (object & 3u));
             dream::gen::fn_0c27a400(c, m);  // back to the view, pushed again for the next one
             dream::gen::fn_0c27a558(c, m);
             c.r[4] = 0;
@@ -666,7 +687,7 @@ struct GrindBoost {
             m.write32(task + 0x2Cu + 4u * i, own[i]);
         m.write32(task + 0x70u, shown);
         if (dream::pvr::draw_tags().enabled)
-            set_object(object);
+            set_object(m, object);
         drawing = false;
     }
     std::uint32_t star = 0;  // the task being drawn
@@ -845,6 +866,7 @@ const dreamcomp::PortInfo kInfo = [] {
     p.max_aspect = 21.0f / 9.0f;
     p.fixed_aspects = true;
     p.keep_4x3 = &screen_4x3;
+    p.black_sides = &screen_black_sides;
     // The HUD keeps its 4:3 proportions: Jet Grind Radio's rule (dreamcomp docs/HUD.md), the same
     // engine and art: the HUD is flat polygons, not sprites, at 1/w 1.11-6.67, 3D below 0.05.
     p.hud.enabled = true;
@@ -906,20 +928,34 @@ static void camera_log(dream::Memory& m) {
                     static_cast<double>(s.own_z));
     }
 }
+// Rivals run on the player's code, each with an unseen camera of their own (r4; the skater is r5), and they
+// steer by it: turned by our stick, it sent them off their routes, into walls and water (owner, 2026-12-27).
+// So only the camera of the player's own task is touched.
+static bool g_own_camera = false;  // in one of these routines now, for the player
+static bool own_camera(dream::Memory& m, std::uint32_t skater) { return skater == m.read32(kTasks + 4u * 0x6Au); }
+
 DC_HOOK_ENTRY(camera_follow) {
-    camera_before(m, c.r[4], c.r[5]);
+    g_own_camera = own_camera(m, c.r[5]);
+    if (g_own_camera)
+        camera_before(m, c.r[4], c.r[5]);
     return false;
 }
 DC_HOOK_EXIT(camera_follow) {
+    if (!std::exchange(g_own_camera, false))
+        return;
     camera_after(m, false);
     camera_log(m);
 }
 #define CAMERA_RAIL(name)                      \
     DC_HOOK_ENTRY(name) {                      \
-        camera_rail_before(m, c.r[4], c.r[5]); \
+        g_own_camera = own_camera(m, c.r[5]);  \
+        if (g_own_camera)                      \
+            camera_rail_before(m, c.r[4], c.r[5]); \
         return false;                          \
     }                                          \
     DC_HOOK_EXIT(name) {                       \
+        if (!std::exchange(g_own_camera, false)) \
+            return;                            \
         camera_after(m, true);                 \
         camera_log(m);                         \
     }
@@ -930,11 +966,13 @@ CAMERA_RAIL(camera_rail_d)
 #undef CAMERA_RAIL
 // L put the camera behind the character, or the game placed it anew: the stick's angle is gone.
 DC_HOOK_ENTRY(camera_snap) {
-    g_cam.clear();
+    if (own_camera(m, c.r[5]))
+        g_cam.clear();
     return false;
 }
 DC_HOOK_ENTRY(camera_reset) {
-    g_cam.clear();
+    if (c.r[4] == g_cam.camera)  // here r5 is something else
+        g_cam.clear();
     return false;
 }
 // The pad feeds a player (r4: input object, +0x88 port); demos and replays do not come here.
@@ -1052,7 +1090,7 @@ DC_HOOK_ENTRY(draw_push) {
         const std::uint32_t pass =
             from == 0x0C0B36C6u ? 1u : from == 0x0C0B36FAu ? 2u : from == 0x0C0B37ACu ? 3u : 0u;
         if (pass)
-            set_object((c.r[11] & 0x00FFFFFCu) | pass);
+            set_object(m, (c.r[11] & 0x00FFFFFCu) | pass);
     }
     return false;
 }
@@ -1060,22 +1098,22 @@ DC_HOOK_ENTRY(draw_pop) {
     if (dream::pvr::draw_tags().enabled) {
         const std::uint32_t from = c.pr & 0x1FFFFFFFu;
         if (from == 0x0C0B36E2u || from == 0x0C0B379Cu || from == 0x0C0B3832u)
-            set_object(0);
+            set_object(m, 0);
     }
     return false;
 }
-bool draw_model(const dream::sh4::Ctx& c, dream::Memory& m) {
+bool draw_model(const dream::sh4::Ctx& c, dream::Memory& m, std::uint32_t stride, std::uint32_t at) {
     g_outlines.before(m, c.r[4]);
-    return tag_model(c);
+    return tag_model(c, m, stride, at);
 }
-DC_HOOK_ENTRY(model_a) { return draw_model(c, m); }
-DC_HOOK_EXIT(model_a) { untag_model(c, m, 16, 0); g_outlines.after(m); }
-DC_HOOK_ENTRY(model_b) { return draw_model(c, m); }
-DC_HOOK_EXIT(model_b) { untag_model(c, m, 32, 4); g_outlines.after(m); }
-DC_HOOK_ENTRY(model_c) { return draw_model(c, m); }
-DC_HOOK_EXIT(model_c) { untag_model(c, m, 16, 0); g_outlines.after(m); }
-DC_HOOK_ENTRY(model_d) { return draw_model(c, m); }
-DC_HOOK_EXIT(model_d) { untag_model(c, m, 32, 4); g_outlines.after(m); }
+DC_HOOK_ENTRY(model_a) { return draw_model(c, m, 16, 0); }
+DC_HOOK_EXIT(model_a) { close_model(m, c.r[0] == 0); g_outlines.after(m); }
+DC_HOOK_ENTRY(model_b) { return draw_model(c, m, 32, 4); }
+DC_HOOK_EXIT(model_b) { close_model(m, c.r[0] == 0); g_outlines.after(m); }
+DC_HOOK_ENTRY(model_c) { return draw_model(c, m, 16, 0); }
+DC_HOOK_EXIT(model_c) { close_model(m, c.r[0] == 0); g_outlines.after(m); }
+DC_HOOK_ENTRY(model_d) { return draw_model(c, m, 32, 4); }
+DC_HOOK_EXIT(model_d) { close_model(m, c.r[0] == 0); g_outlines.after(m); }
 
 DC_HOOK_ENTRY(scenery_view) {
     g_scenery_angle.widen(m, c.r[4]);

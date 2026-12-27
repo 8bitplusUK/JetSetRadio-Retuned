@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.3 (2026-12-27)
+
+Notes: [docs/releases/1.1.3.md](docs/releases/1.1.3.md).
+
+- Fixed: rivals left their routes and ran into walls and water when the camera was turned with the right stick. Since 1.1.0 it also turned the unseen cameras that rivals steer by.
+- Fixed with Smooth 60: the artwork on the garage floor flickered during the dance after choosing a character.
+- Fixed: the installer stopped with "fatal error RC1107" on PCs with an incomplete CMake first on the PATH (issues 2 and 3). It now looks for a complete one.
+- Fixed: graffiti you made yourself was saved as a black picture and showed as nothing (issue 1). Graffiti saved by an older version has to be made again.
+- Fixed at 21:9: a stray key beside the graffiti name page; all graffiti pages stay 4:3.
+- In fullscreen the mouse pointer is hidden while you play; it comes back with the menu.
+
 ## 1.1.2 (2026-12-27)
 
 Notes: [docs/releases/1.1.2.md](docs/releases/1.1.2.md).

@@ -110,6 +110,8 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
          # inside the switch at 0x0C0E6DC8
          0x0C04B5E4,  # called 213 times
          0x0C04B618, 0x0C04B634, 0x0C0E6E08, 0x0C0E6E18,
+         # iteration 11 (2026-12-27): the opening scene of Bantam Street (owner, first real visit)
+         0x0C0FDB44,
          # iteration 10 (2026-12-26): stage 4 called 0x0C0F5C9E. All functions that only tables point
          # to and that were not translated (mostly variants of the 3D library, tables at 0x8C2AABxx-)
          0x0C0F5C9E, 0x0C0FE774, 0x0C22EE84, 0x0C22F500, 0x0C22F800, 0x0C22FAE0, 0x0C22FD80, 0x0C230600,

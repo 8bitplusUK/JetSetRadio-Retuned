@@ -334,6 +334,21 @@ int main(int argc, char** argv) {
         CHECK(near(left_x(f, 3), 320.0f - 320.0f * k));
     }
 
+    // The same with black sides: two covers in front of everything, outside the 4:3 screen only.
+    {
+        dream::render::Frame f;
+        sprite(f, 700, 0, 730, 60, 5.0f, 0x1234, 4);  // parked beside the screen
+        hud::fit_4x3(f, aspect, true);
+        const auto& l = f.lists[2];
+        CHECK(l.size() == 2);
+        if (l.size() == 2) {
+            const auto &a = f.vertices[l[0].first], &b = f.vertices[l[1].first];
+            CHECK(a.x < 0.0f && near(f.vertices[l[0].first + 1].x, 320.0f - 320.0f * k));
+            CHECK(near(b.x, 320.0f + 320.0f * k) && f.vertices[l[1].first + 1].x > 640.0f);
+            CHECK(a.z > 5.0f && b.z > 5.0f);
+        }
+    }
+
     // A flat piece of a projected model is not HUD; the same piece without the label is. A dimming
     // quad that covered the 4:3 screen reaches both sides; a narrower one is left alone.
     {
