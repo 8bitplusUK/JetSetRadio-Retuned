@@ -1277,11 +1277,15 @@ struct Live {
             std::fprintf(stderr, "could not read the presented image back\n");
             return;
         }
+        const std::uint32_t* src = from_renderer ? offscreen.pixels() : pixels.data();
+        if (!src) {  // the read-back failed (dreamcomp)
+            std::fprintf(stderr, "could not read the picture back\n");
+            return;
+        }
         FILE* f = std::fopen(name.c_str(), "wb");
         if (!f)
             return;
         std::fprintf(f, "P6\n%u %u\n255\n", shown.width, shown.height);
-        const std::uint32_t* src = from_renderer ? offscreen.pixels() : pixels.data();
         const std::size_t n = static_cast<std::size_t>(shown.width) * shown.height;
         for (std::size_t i = 0; i < n; ++i) {
             const std::uint32_t p = src[i];

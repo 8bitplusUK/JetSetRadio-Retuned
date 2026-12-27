@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.2 (2026-12-27)
+
+Notes: [docs/releases/1.1.2.md](docs/releases/1.1.2.md).
+
+- Fixed: the game's calculations are rounded as on the console. The character in the title sequence no longer leaves the route, runs into walls and gets stuck. Rivals use the same calculations, but one was still seen leaving his route.
+- The title sequence shows a different character at each start, one of ten; it was always Combo.
+- Fixed: Bantam Street (Grind City) never finished loading.
+- Fixed: a crash when a screenshot (F12) could not be read back.
+- 65 more of the game's functions are translated; one of them is used in Bantam Street.
+
 ## 1.1.1 (2026-12-25)
 
 Notes: [docs/releases/1.1.1.md](docs/releases/1.1.1.md).

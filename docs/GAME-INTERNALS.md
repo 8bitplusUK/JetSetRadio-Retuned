@@ -207,3 +207,31 @@ set and task `0xB` is absent, else up to 20. The files of the next screens load 
 until about vblank 537, so skipping SEGA early leaves up to 4 s of black. Tried and removed: lowering
 that word around the loader. The main loop (`0x8C014070`) neither draws nor waits for the display while
 it is 0, so ADX and the notice ran past unseen, and loading only ended 1.2 s sooner.
+
+## Title sequence
+
+The title is played by the game itself: task `0x14` over a street with a real player (task `0x6A`)
+who follows a recording. The player's character number (+0x7C) is 16, which with the flag
+`0x8C2AFA00` set means "the boot task's": task `0x6`, +0x78. Numbers: Beat 0, Gum 1, Corn 2, Combo 3,
+then in the program's own names CODE 4, NUTS 5, RECO 6, BIS 7, YO_YO 8, PENCH 9.
+
+Boot step `0x8C015B68` sets it before the files load. With `0x8C2C42A8` (place in the order) at 0 it
+copies the ten numbers from `0x8C105F64` to `0x8C2C42AC` and shuffles them; each title then takes the
+next. The generator (`0x8C013A3C`, state `0x8C105300`) starts the same at every power-on, so the
+first title was always Combo, then 7, 9, 2, 8, 6, 4, 5, 1, 0. The hook `title_character` starts the
+generator from the console's clock for the shuffle only and puts it back as the shuffle would have
+left it. `--rtc-seed` therefore gives the same character every time; `JSR_TITLE_CHAR=n` picks one.
+
+**The recorded run is the best test there is of the maths** (2026-12-27): the player's place must equal
+Flycast's to the last bit at every step. Until then our games started with the wrong rounding mode
+(dreamcomp `engine/docs/boot-state.md`), the first step was already off in the last digits and the character ended
+in a wall by the EXIT sign; rivals in races ran with the same wrong sums (one still left his route after the fix: open). Now 2,258 of 2,258 steps are equal,
+random numbers too, with any character and with `smooth60`. Test: the player's place logged at each vblank here and in
+Flycast (by its `flycast.lua`), compared step by step.
+
+## Grind City (2026-12-26)
+
+- **Stage 4 (Bantam Street) looped while loading**: `0x8C03E4B8` has a count table for stages 0 to 3 and reads
+  the word behind it for stage 4, a saved return address. The console's is `0x8C......` (negative: no loop), ours
+  `0x0C......`. Hook `nearest_spot` answers 0. The general cause stays: the translator emits return addresses
+  without bit 31 (`emit.cpp`, `c.pr = pc + 4`).

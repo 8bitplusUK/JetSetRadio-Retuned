@@ -240,7 +240,7 @@ TEST_CASE("bios: boot state mirrors the real BIOS hand-over and loads IP.BIN") {
     CHECK(c.gbr == 0x8C000000u);
     CHECK(c.vbr == 0x8C000000u);
     CHECK(sh4::read_sr(c) == 0x400000F1u);
-    CHECK(c.fpscr == 0x00040001u);
+    CHECK(c.fpscr == 0x00040000u);  // as the bootstrap leaves it, not as the BIOS enters it
     CHECK(sys.memory.read32(Bios::kVecGd) == Bios::kHookGd);
     CHECK_EQ(std::memcmp(sys.memory.ram() + 0x8000, "SEGA SEGAKATANA ", 16), 0);
     CHECK(sys.memory.read8(Bios::kSysInfoBlock + 8) == '0');

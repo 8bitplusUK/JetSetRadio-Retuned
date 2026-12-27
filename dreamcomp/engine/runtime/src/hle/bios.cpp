@@ -150,7 +150,12 @@ void Bios::setup_boot(std::uint32_t boot_addr) {
     c.pr = 0xAC00043C;
     c.pc = boot_addr;
     sh4::write_sr(c, 0x400000F1);  // MD, IMASK 15, T
-    sh4::write_fpscr(c, 0x00040001);
+    // Round to nearest, not the 0x00040001 (towards zero) of the capture: like the stack, the
+    // bootstrap sets it last thing before it starts the game (`lds` of the literal 0x00040000, at
+    // 0x8C00E0A8 in Jet Set Radio's IP.BIN). Games built with the SDK never set the mode themselves
+    // and only put it back after interrupts, so a wrong start is wrong for good: recorded runs
+    // and computer opponents drift off their paths.
+    sh4::write_fpscr(c, 0x00040000);
     c.next_event = 0;
     // SYSINFO_INIT's block, so games that skip the call still find the id.
     sh4::Ctx tmp = c;

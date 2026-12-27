@@ -2,8 +2,8 @@
 
 Brought to you by **8bitplus** ([www.8bitplus.co.uk](https://www.8bitplus.co.uk)).
 
-**Version 1.1.1**: Grind Boost, colourful radio, skippable start-up screens, smaller fullscreen menu. See [CHANGELOG.md](CHANGELOG.md) and
-[the release notes](docs/releases/1.1.1.md).
+**Version 1.1.2**: calculations rounded as on the console, a different character in the title sequence at each start, Bantam Street fixed. See [CHANGELOG.md](CHANGELOG.md) and
+[the release notes](docs/releases/1.1.2.md).
 
 A static recompilation of the Sega Dreamcast game *Jet Set Radio* (Europe, MK-5105850) to a native
 Windows program, built with [dreamcomp](dreamcomp/README.md) on
@@ -119,7 +119,8 @@ the Updates card.
 - In widescreen, the last letters of "NOW LOADING" can appear late while it slides in.
 - With **Smooth 60**, a small flaw may flash up now and then. **Original 30** shows only the game's own
   pictures.
-- See the release notes for what has and has not been tested: [1.1.1](docs/releases/1.1.1.md),
+- See the release notes for what has and has not been tested: [1.1.2](docs/releases/1.1.2.md),
+  [1.1.1](docs/releases/1.1.1.md),
   [1.1.0](docs/releases/1.1.0.md).
 
 ## Roadmap

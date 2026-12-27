@@ -1001,6 +1001,51 @@ DC_HOOK_ENTRY(notice_screens) {
     return false;
 }
 
+// 0x8C03E4B8 looks for the nearest of a stage's spots, with a count from a table for stages 0 to 3. In
+// stage 4 the console reads the word behind the table: a saved return address, 0x8C......, negative, so
+// it looks at nothing and answers 0. Here return addresses are saved as 0x0C......: a loop over 200
+// million entries, so Bantam Street never finished loading.
+DC_HOOK_ENTRY(nearest_spot) {
+    const std::uint32_t boot = m.read32(0x8C2E89B4u + 4u * 6u);  // the boot task: +0x7C is the stage
+    if (!boot || m.read32(boot + 0x7Cu) != 4) return false;
+    c.r[0] = 0;
+    return true;
+}
+
+// The title's character (GAME-INTERNALS "Title sequence"). The game shuffles its ten characters at
+// the first title and takes the next one at each later title, but its random numbers start the same
+// at every power-on, so the first was always Combo. For the shuffle only they start from the
+// console's clock; afterwards they go on as if nothing had happened.
+// JSR_TITLE_CHAR=n picks one (tests).
+constexpr std::uint32_t kRandom = 0x8C105300u;      // the generator's state (0x8C013A3C)
+constexpr std::uint32_t kTitleIndex = 0x8C2C42A8u;  // place in the order; 0: shuffle now
+constexpr std::uint32_t kTitleCount = 10;
+static bool g_title_shuffle = false;
+static std::uint32_t g_title_random = 0;
+
+static std::uint32_t next_random(std::uint32_t state) { return state * 0x41C64E6Du + 0x3039u; }
+
+DC_HOOK_ENTRY(title_character) {
+    g_title_shuffle = m.read32(kTitleIndex) == 0;
+    if (g_title_shuffle) {
+        g_title_random = m.read32(kRandom);
+        std::uint32_t clock = (m.read32(0xA0710000u) << 16) | (m.read32(0xA0710004u) & 0xFFFFu);
+        clock = (clock ^ (clock >> 16)) * 0x45D9F3Bu;  // seconds apart, far apart
+        m.write32(kRandom, clock ^ (clock >> 16));
+    }
+    return false;
+}
+DC_HOOK_EXIT(title_character) {
+    if (g_title_shuffle) {
+        for (std::uint32_t i = 0; i < kTitleCount; ++i) g_title_random = next_random(g_title_random);
+        m.write32(kRandom, g_title_random);
+    }
+    const std::uint32_t boot = m.read32(kTasks + 4u * 6u);
+    if (const char* n = std::getenv("JSR_TITLE_CHAR"); n && boot)
+        m.write32(boot + 0x78u, static_cast<std::uint32_t>(std::atoi(n)) % kTitleCount);
+    if (boot) std::printf("title: character %u\n", m.read32(boot + 0x78u));
+}
+
 DC_HOOK_ENTRY(draw_push) {
     if (dream::pvr::draw_tags().enabled) {
         const std::uint32_t from = c.pr & 0x1FFFFFFFu;

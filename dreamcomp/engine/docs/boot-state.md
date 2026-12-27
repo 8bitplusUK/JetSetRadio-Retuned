@@ -32,6 +32,11 @@ once through the uncached window and once through the cached one, and both hold 
 | `0x8C00E046` | `0x8C00E04C` | `0xAC00F400` |
 | `0x8C00E0A0` | `0x8C00E0BC` | `0x8C00F400` |
 
+The same stage sets **FPSCR to `0x00040000`** (round to nearest, denormals flushed) at `0x8C00E0A8`, right
+before it calls the program; the capture has `0x00040001` (towards zero). Read in Jet Set Radio's IP.BIN;
+Flycast, which runs the bootstrap, has only `0x00040000` in the registers its interrupts save. We
+started games with the captured value until 2026-12-27, so all their sums were cut off.
+
 Confirmed independently against a retail boot ROM (`KABUTO Ver.1.01d`): scanning every literal the
 ROM loads into `r15` finds `0x8D000000` once, in the reset path, and the same `0x7E001000` the
 bootstrap uses. `0x8C00F400` appears nowhere in the ROM, which is consistent with the bootstrap

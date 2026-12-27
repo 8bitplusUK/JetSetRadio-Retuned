@@ -109,7 +109,18 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
          # callback (`jsr @r0` at 0x0C04B4D6, pointer at 0x8C04B1B8) and entries inside it and
          # inside the switch at 0x0C0E6DC8
          0x0C04B5E4,  # called 213 times
-         0x0C04B618, 0x0C04B634, 0x0C0E6E08, 0x0C0E6E18]
+         0x0C04B618, 0x0C04B634, 0x0C0E6E08, 0x0C0E6E18,
+         # iteration 10 (2026-12-26): stage 4 called 0x0C0F5C9E. All functions that only tables point
+         # to and that were not translated (mostly variants of the 3D library, tables at 0x8C2AABxx-)
+         0x0C0F5C9E, 0x0C0FE774, 0x0C22EE84, 0x0C22F500, 0x0C22F800, 0x0C22FAE0, 0x0C22FD80, 0x0C230600,
+         0x0C230880, 0x0C24026C, 0x0C241068, 0x0C244070, 0x0C2444A4, 0x0C24492C, 0x0C244CE8, 0x0C245504,
+         0x0C2459E4, 0x0C245F18, 0x0C246354, 0x0C2468DC, 0x0C246DA8, 0x0C2472CC, 0x0C2476F0, 0x0C247C08,
+         0x0C24802C, 0x0C2484A4, 0x0C248838, 0x0C248CA8, 0x0C24905C, 0x0C249450, 0x0C249758, 0x0C249B04,
+         0x0C249FA4, 0x0C24A488, 0x0C24A84C, 0x0C250E98, 0x0C251260, 0x0C259674, 0x0C259BE8, 0x0C25A1E8,
+         0x0C25A6A8, 0x0C25C184, 0x0C260A5C, 0x0C262698, 0x0C267864, 0x0C267E18, 0x0C268434, 0x0C26892C,
+         0x0C269484, 0x0C269EBC, 0x0C26A308, 0x0C26A8A4, 0x0C26B2B8, 0x0C26BC10, 0x0C26C168, 0x0C26C718,
+         0x0C26CBB4, 0x0C26D148, 0x0C26D654, 0x0C26DBB0, 0x0C26DFDC, 0x0C26E4E0, 0x0C26E990, 0x0C26EE8C,
+         0x0C26F25C]
 
 # The stage map (task 0x21C), the garage's SYSTEM menu (task 0x21D) and the memory card screen (load and save, task 0x21F) are
 # made here: src/jetsetradio.cpp gives them the 4:3 view before they build their first frame
@@ -148,3 +159,6 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
 # A skips each start-up screen (2026-12-23, docs/GAME-INTERNALS.md "Start-up screens").
 0x8C01751C = "sega_screen@entry"
 0x8C024B6C = "notice_screens@entry"
+# Grind City (2026-12-26)
+0x8C03E4B8 = "nearest_spot@entry"  # stage 4: an endless loop (see the hook)
+0x8C015B68 = "title_character"  # shuffles the title's character: really at random
