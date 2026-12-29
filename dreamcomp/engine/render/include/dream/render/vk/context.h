@@ -28,6 +28,12 @@ struct DeviceCapabilities {
     std::string device_name;
 };
 
+// The graphics cards of this machine by name, for a menu (dreamcomp); a second one of the same name gets " (2)".
+// Software renderers are left out. Makes an instance of its own the first time and keeps the answer.
+const std::vector<std::string>& graphics_cards();
+// The card Context::create() uses when it is there and works (--gpu, dreamcomp); empty: chosen by itself.
+std::string& preferred_card();
+
 class Context {
 public:
     Context() = default;
@@ -51,7 +57,7 @@ public:
     const std::string& error() const noexcept { return error_; }
 
 private:
-    bool pick_device();
+    bool pick_device(const std::string& preferred);
 
     VkInstance instance_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_ = VK_NULL_HANDLE;

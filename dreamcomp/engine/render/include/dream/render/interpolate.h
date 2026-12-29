@@ -53,12 +53,15 @@ struct BlendOptions {
 };
 
 struct BlendStats {
+    // Milliseconds since the start: copied, followed, moved, left behind, shadows, compared.
+    float step_ms[6]{};
     MatchStats match;
     std::uint32_t blended_strips = 0, jumped_strips = 0;
     float median_motion = 0.0f;
     bool cut = false;
     bool flash = false;                // blended, but turned down by the check against a flash
     bool other_shadows = false;        // the shadow volumes are the older frame's, moved forward
+    bool looked_closer = false;        // `strange` counted again against all the neighbours show
     float strange = 0, strange_shadow = 0;  // the shares of the screen it looked at
     TrackStats track;  // when the frames carry draw tags
 };
@@ -75,7 +78,13 @@ struct Coverage {
     };
     std::array<Point, kW * kH> at;
 };
+struct FineCoverage {  // the same without shadow, at the middle of each 4 x 4 square
+    std::vector<Coverage::Point> at;
+};
 void cover(const Frame& f, Coverage& out);
+// The share of the squares of `mid` whose surface neither frame shows anywhere near there (slower, finer).
+float closer(const Frame& a, const Coverage& mid, const Frame& b, const Coverage& ca, const Coverage& cb,
+             int reach = 2);
 // Shares of the squares where `mid` shows a depth or surface, or shadow, found near there in neither.
 // `reach`: how many squares away still counts as near, for movement between the pictures.
 void compare(const Coverage& a, const Coverage& mid, const Coverage& b, float& surface, float& shadow,

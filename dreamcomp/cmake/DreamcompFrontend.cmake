@@ -128,6 +128,9 @@ set(_be ${DREAMCOMP_RMLUI_SOURCE_DIR}/Backends)
 add_library(dreamcomp_frontend STATIC
   ${DREAMCOMP_ROOT}/src/frontend/launcher.cpp
   ${DREAMCOMP_ROOT}/src/frontend/menu_ui.cpp
+  ${DREAMCOMP_ROOT}/src/frontend/menu_pictures.cpp
+  ${DREAMCOMP_ROOT}/src/card.cpp
+  ${DREAMCOMP_ROOT}/src/picture.cpp
   ${DREAMCOMP_ROOT}/src/frontend/overlay.cpp
   ${DREAMCOMP_ROOT}/src/frontend/relaunch.cpp
   ${DREAMCOMP_ROOT}/src/frontend/update_check.cpp
@@ -147,11 +150,22 @@ target_link_libraries(dreamcomp_frontend
   PUBLIC dream::runtime dream::translator dream::render dream::render_vk
   PRIVATE RmlUi::RmlUi SDL3::SDL3)
 if(WIN32)
-  target_link_libraries(dreamcomp_frontend PRIVATE winhttp)  # update_check.cpp
+  target_link_libraries(dreamcomp_frontend PRIVATE winhttp windowscodecs ole32)  # update_check.cpp, picture.cpp
 endif()
 # The backends are third-party code: keep the build log about our own.
 set_source_files_properties(${_be}/RmlUi_Platform_SDL.cpp ${_be}/RmlUi_Renderer_SDL.cpp
   PROPERTIES COMPILE_OPTIONS "${DREAMCOMP_NO_WARNINGS}")
+
+# Memory card and picture code, without a window (not part of `all`):
+#   cmake --build <build> --target dreamcomp_picture_tests && <build>/dreamcomp/dreamcomp_picture_tests <scratch dir>
+add_executable(dreamcomp_picture_tests EXCLUDE_FROM_ALL ${DREAMCOMP_ROOT}/src/tests/test_picture.cpp
+  ${DREAMCOMP_ROOT}/src/card.cpp ${DREAMCOMP_ROOT}/src/picture.cpp)
+target_include_directories(dreamcomp_picture_tests PRIVATE ${DREAMCOMP_ROOT}/include)
+target_link_libraries(dreamcomp_picture_tests PRIVATE dream::runtime dream::render)
+target_compile_features(dreamcomp_picture_tests PRIVATE cxx_std_20)
+if(WIN32)
+  target_link_libraries(dreamcomp_picture_tests PRIVATE windowscodecs ole32)
+endif()
 
 # Logic checks without a window (not part of `all`):
 #   cmake --build <build> --target dreamcomp_launcher_tests

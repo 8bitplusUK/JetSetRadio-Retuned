@@ -100,6 +100,8 @@ public:
                   list_inits = 0;
     // Render time model: fixed cost plus per parameter word.
     std::uint64_t render_base_cycles = 200'000, render_cycles_per_word = 4;
+    // dreamcomp: a picture's words beyond this take no time. For a port that draws more than the console could.
+    static inline std::uint64_t render_words_charged = ~0ull;
 
 private:
     void start_render();

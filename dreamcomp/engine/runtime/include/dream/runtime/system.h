@@ -32,6 +32,24 @@ struct UntranslatedCall : std::runtime_error {
     std::uint32_t target, from;
 };
 
+// dreamcomp: work that a port has the guest do beyond what the console could, at 1/divisor of its time.
+// Settled at every poll, so the clock never goes back past an event; interrupts pay in full.
+struct Cheap {
+    std::uint64_t divisor = 1, from = 0;
+    void begin(const sh4::Ctx& c, std::uint64_t d) { divisor = d; from = c.cycles; }
+    void settle(sh4::Ctx& c) {
+        if (divisor > 1 && c.cycles > from)
+            c.cycles = from + (c.cycles - from) / divisor;
+        from = c.cycles;
+    }
+    void end(sh4::Ctx& c) { settle(c); divisor = 1; }
+};
+
+// dreamcomp: a held run (extra_pass.h) that waits for something that cannot come.
+struct HeldTooLong {
+    const char* why;
+};
+
 class System final : public sh4::Hooks {
 public:
     System();
@@ -52,6 +70,10 @@ public:
     // Delivers every interrupt SR currently lets through, most urgent first, running handlers to
     // completion. Returns how many were delivered.
     unsigned deliver_pending(sh4::Ctx& c, ::dream::Memory& m);
+
+    static inline Cheap cheap;
+    // dreamcomp: while not 0 no event runs and no interrupt comes; a run that passes this cycle is stopped.
+    std::uint64_t held_until = 0;
 
     mem::DcMemory memory;
     sched::Scheduler sched;

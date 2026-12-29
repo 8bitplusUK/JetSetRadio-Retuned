@@ -441,6 +441,22 @@ Reply VibrationPack::handle(std::uint8_t command, const std::uint32_t* args, std
     }
 }
 
+// ---- CardWithPack (dreamcomp) --------------------------------------------------------------
+
+Reply CardWithPack::handle(std::uint8_t command, const std::uint32_t* args, std::size_t nwords,
+                           Payload& out) {
+    // Commands that work on a function name it first; the rest are about the device, the card.
+    const bool named = command != kDeviceRequest && command != kAllStatusReq &&
+                       command != kDeviceReset && command != kDeviceKill;
+    if (named && nwords >= 1 && args[0] == kVibration)
+        return pack->handle(command, args, nwords, out);
+    if (command == kDeviceReset || command == kDeviceKill) {
+        Payload unused;
+        pack->handle(command, args, nwords, unused);  // stops it
+    }
+    return card->handle(command, args, nwords, out);
+}
+
 // ---- Bus -----------------------------------------------------------------------------------
 
 Bus::Bus(sched::Scheduler& sched, holly::Intc& holly, mem::DcMemory& memory)

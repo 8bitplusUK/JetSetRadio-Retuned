@@ -4,8 +4,12 @@
 #include <RmlUi/Core.h>
 
 #include <cstdio>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
+#include <map>
 #include <string>
+#include <vector>
 
 namespace dreamcomp::frontend {
 
@@ -14,26 +18,63 @@ inline std::string u8_path(const std::filesystem::path& p) {
     return std::string(reinterpret_cast<const char*>(s.data()), s.size());
 }
 
+// Files that exist only in memory, by name ("mem-..."): pictures the launcher draws itself. Change
+// one, then Rml::ReleaseTexture() its source so it is read again.
+inline std::map<std::string, std::vector<std::uint8_t>>& memory_files() {
+    static std::map<std::string, std::vector<std::uint8_t>> files;
+    return files;
+}
+
 // Paths are UTF-8; on Windows fopen would read them as the ANSI code page.
 class Utf8FileInterface final : public Rml::FileInterface {
+    struct File {
+        std::FILE* f = nullptr;
+        std::vector<std::uint8_t> bytes;  // f == nullptr
+        std::size_t at = 0;
+    };
+    static File* of(Rml::FileHandle h) { return reinterpret_cast<File*>(h); }
+
 public:
     Rml::FileHandle Open(const Rml::String& path) override {
+        const std::string name = path.substr(path.find_last_of("/\\") + 1);
+        if (name.rfind("mem-", 0) == 0) {
+            const auto it = memory_files().find(name);
+            return it == memory_files().end() ? 0 : reinterpret_cast<Rml::FileHandle>(new File{nullptr, it->second, 0});
+        }
 #ifdef _WIN32
         std::FILE* f = _wfopen(std::filesystem::u8path(path).c_str(), L"rb");
 #else
         std::FILE* f = std::fopen(path.c_str(), "rb");
 #endif
-        return reinterpret_cast<Rml::FileHandle>(f);
+        return f ? reinterpret_cast<Rml::FileHandle>(new File{f, {}, 0}) : 0;
     }
-    void Close(Rml::FileHandle f) override { std::fclose(reinterpret_cast<std::FILE*>(f)); }
-    size_t Read(void* buf, size_t size, Rml::FileHandle f) override {
-        return std::fread(buf, 1, size, reinterpret_cast<std::FILE*>(f));
+    void Close(Rml::FileHandle h) override {
+        if (of(h)->f)
+            std::fclose(of(h)->f);
+        delete of(h);
     }
-    bool Seek(Rml::FileHandle f, long offset, int origin) override {
-        return std::fseek(reinterpret_cast<std::FILE*>(f), offset, origin) == 0;
+    size_t Read(void* buf, size_t size, Rml::FileHandle h) override {
+        File& f = *of(h);
+        if (f.f)
+            return std::fread(buf, 1, size, f.f);
+        const std::size_t n = size < f.bytes.size() - f.at ? size : f.bytes.size() - f.at;
+        if (n)
+            std::memcpy(buf, f.bytes.data() + f.at, n);
+        f.at += n;
+        return n;
     }
-    size_t Tell(Rml::FileHandle f) override {
-        return static_cast<size_t>(std::ftell(reinterpret_cast<std::FILE*>(f)));
+    bool Seek(Rml::FileHandle h, long offset, int origin) override {
+        File& f = *of(h);
+        if (f.f)
+            return std::fseek(f.f, offset, origin) == 0;
+        const long to = offset + (origin == SEEK_SET ? 0L : origin == SEEK_CUR ? static_cast<long>(f.at) : static_cast<long>(f.bytes.size()));
+        if (to < 0 || to > static_cast<long>(f.bytes.size()))
+            return false;
+        f.at = static_cast<std::size_t>(to);
+        return true;
+    }
+    size_t Tell(Rml::FileHandle h) override {
+        return of(h)->f ? static_cast<size_t>(std::ftell(of(h)->f)) : of(h)->at;
     }
 };
 

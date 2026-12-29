@@ -117,6 +117,7 @@ private:
     void step();
 
     ArmBus& bus_;
+    std::uint8_t* aram_ = nullptr;  // bus_.aram(), asked once per run() instead of per fetch
     RegPair r_[RN_ARM_REG_COUNT]{};
     bool n_flag_ = false, z_flag_ = false, c_flag_ = false, v_flag_ = false;
     bool irq_enable_ = true, fiq_enable_ = false, enabled_ = false;

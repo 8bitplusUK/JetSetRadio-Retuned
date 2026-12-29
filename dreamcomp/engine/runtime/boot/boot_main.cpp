@@ -36,6 +36,7 @@
 #include "dream/runtime/host_ext.h"
 #include "dream/runtime/hle/bios.h"
 #include "dream/runtime/holly/g2dma.h"
+#include "dream/runtime/extra_pass.h"
 #include "dream/runtime/holly/sysblock.h"
 #include "dream/runtime/maple/maple.h"
 #include "dream/runtime/mem/dc_memory.h"
@@ -74,6 +75,13 @@
 #include "dream/render/vk/renderer.h"
 #include "dream/render/vk/window.h"
 #endif
+
+// DREAM_MEASURE: the whole process, all threads: cycles and seconds of CPU.
+struct ProcessCpu {
+    std::uint64_t cycles = 0;
+    double seconds = 0.0;
+};
+ProcessCpu process_cpu();
 
 namespace {
 
@@ -379,6 +387,11 @@ public:
         std::unique_lock lock(m_);
         cv_.wait(lock, [this] { return !busy_; });
     }
+    // False when it is still at work at `until`.
+    bool wait_until(std::chrono::steady_clock::time_point until) {
+        std::unique_lock lock(m_);
+        return cv_.wait_until(lock, until, [this] { return !busy_; });
+    }
 
 private:
     void run() {
@@ -554,7 +567,7 @@ struct Live {
                                     .count());
             }
         }
-        renderer.set_memory(memory_.vram(), dream::mem::DcMemory::kVramSize,
+        renderer.set_memory(memory_.vram(), dream::mem::DcMemory::kVramRoom,
                             pvr_.reg_block() + 0x1000 / 4, palette_format());
         std::printf("window: %s, drawing at %ux%u\n", window.context().caps().device_name.c_str(),
                     w, h);
@@ -621,7 +634,42 @@ struct Live {
             draw_texture(frame, texture);
             return;
         }
-        if (interpolate) {
+        // A port that draws the scene again itself (dreamcomp, ExtraPass) hands over the picture
+        // between. When it has none for this one, the two real pictures are blended as usual.
+        auto& extra = dream::ExtraPass::get();
+        const bool redrawn = interpolate && inbetween && extra.wanted && extra.ready;
+        if (redrawn) {
+            blender.wait();
+            blend_due = interp_ready = interp_fresh = have_prev = false;
+            const bool room = guest_frame - last_render_frame >= 2;
+            last_render_frame = guest_frame;
+            if (room) {
+                const auto t0 = std::chrono::steady_clock::now();
+                std::swap(dream::pvr::draw_tags(), extra.tags);
+                redraw_tags.resolve(extra.picture_labels);
+                std::swap(dream::pvr::draw_tags(), extra.tags);
+                redraw_decoder.reset();
+                redraw_decoder.feed_stream(extra.picture_words.data(), extra.picture_words.size(),
+                                           tagged ? &redraw_tags : nullptr);
+                dream::render::add_background(redraw_decoder.frame(), pvr_.reg_block(), memory_.vram(),
+                                              dream::mem::DcMemory::kVramSize);
+                for (auto* e : dream::host::extensions()) e->on_frame(redraw_decoder.frame());
+                std::swap(interp_frame, redraw_decoder.frame());
+                blend_stats = dream::render::BlendStats{};
+                blend_frame_no = guest_frame;
+                blend_ok = blend_due = true;
+                static const bool log = std::getenv("DREAM_INTERP_LOG") != nullptr;
+                if (log)
+                    std::printf("redrawn %llu: like the real one: %s\n",
+                                static_cast<unsigned long long>(guest_frame),
+                                checksum(interp_frame) == checksum(frame) ? "yes" : "no");
+                dream::render::vk::measure().add(
+                    "redrawn picture: read ms",
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
+        }
+        extra.ready = false;
+        if (interpolate && !redrawn) {
             blender.wait();  // a blend nobody waited for still reads the frames
             blend_due = false;
             interp_ready = false;
@@ -663,18 +711,44 @@ struct Live {
         log_picture(false);
     }
 
+    // Of everything a blended picture is drawn from: tells whether a change kept them all the same.
+    static std::uint64_t checksum(const dream::render::Frame& f) {
+        std::uint64_t h = 14695981039346656037ull;
+        const auto add = [&](const auto& v) {
+            std::uint32_t w = 0;
+            static_assert(sizeof v == 4);
+            std::memcpy(&w, &v, 4);
+            h = (h ^ w) * 1099511628211ull;
+        };
+        for (const auto& v : f.vertices) add(v.x), add(v.y), add(v.z), add(v.u), add(v.v), add(v.base);
+        for (const auto& list : f.lists)
+            for (const auto& p : list) add(p.first), add(p.count), add(p.tcw);
+        for (const auto& m : f.modifiers)
+            for (int k = 0; k < 3; ++k) add(m.x[k]), add(m.y[k]), add(m.z[k]);
+        return h;
+    }
+
     // Takes the blend started by the last render() and draws it. Called when it is about to be shown.
-    void finish_blend() {
+    // With a time in `until`, one that is not ready by then is left out: the picture before it
+    // stays up for another vblank, where waiting would slow the game down and starve the sound.
+    void finish_blend(std::chrono::steady_clock::time_point until = {}) {
         if (!blend_due)
             return;
         blend_due = false;
         // Called from the vblank hook as well, where the guest's rounding mode is still set.
         const dream::fenv::HostScope host_fp;
         const auto t0 = std::chrono::steady_clock::now();
-        blender.wait();
+        const bool done = until.time_since_epoch().count() == 0
+                              ? (blender.wait(), true)
+                              : blender.wait_until(until);
         const auto t1 = std::chrono::steady_clock::now();
         interp_wait_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        if (!done) {
+            ++interp_late;
+            return;
+        }
         const dream::render::BlendStats& st = blend_stats;
+        dream::render::vk::measure().add("blend ms (own threads)", st.step_ms[5]);
         interp_vertices += st.match.vertices_b;
         interp_matched += st.match.matched_vertices;
         interp_jumped += st.jumped_strips;
@@ -682,11 +756,14 @@ struct Live {
         static const bool log = std::getenv("DREAM_INTERP_LOG") != nullptr;
         if (log)
             std::printf("blend %llu: %s camera %d turn %.2f travel %.2f median %.1f strange %.3f "
-                        "shadow %.3f\n",
+                        "shadow %.3f vertices %u steps %.1f %.1f %.1f %.1f %.1f %.1f waited %.1f sum %016llx\n",
                         static_cast<unsigned long long>(blend_frame_no),
-                        blend_ok ? "yes" : st.flash ? "flash" : "cut", st.track.camera ? 1 : 0,
+                        blend_ok ? (st.looked_closer ? "closer" : "yes") : st.flash ? "flash" : "cut", st.track.camera ? 1 : 0,
                         st.track.turn, st.track.travel, st.median_motion, st.strange,
-                        st.strange_shadow);
+                        st.strange_shadow, st.match.vertices_b, st.step_ms[0], st.step_ms[1],
+                        st.step_ms[2], st.step_ms[3], st.step_ms[4], st.step_ms[5],
+                        std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                        static_cast<unsigned long long>(blend_ok ? checksum(interp_frame) : 0));
         if (!blend_ok) {
             ++(st.flash ? interp_flashes : interp_cuts);
             return;
@@ -739,7 +816,36 @@ struct Live {
         }();
         return f;
     }
+    // DREAM_PICTURE_KEEP=FROM:COUNT:PREFIX: these vblanks' pictures whole, as PREFIX<vblank>B.ppm and R.ppm.
+    void keep_picture(bool blended) {
+        static unsigned long long from = 0, count = 0;
+        static const std::string prefix = [] {
+            char name[400] = "";
+            const char* e = std::getenv("DREAM_PICTURE_KEEP");
+            return e && std::sscanf(e, "%llu:%llu:%399[^\n]", &from, &count, name) == 3 ? std::string(name)
+                                                                                       : std::string();
+        }();
+        if (prefix.empty() || guest_frame < from || guest_frame >= from + count)
+            return;
+        auto& pic = blended ? interp_off : offscreen;
+        const std::uint32_t* px = pic.pixels();
+        std::FILE* f = px ? std::fopen((prefix + std::to_string(guest_frame) + (blended ? "B.ppm" : "R.ppm")).c_str(), "wb")
+                          : nullptr;
+        if (!f)
+            return;
+        std::fprintf(f, "P6\n%u %u\n255\n", pic.width(), pic.height());
+        std::vector<std::uint8_t> row(pic.width() * 3u);
+        for (std::uint32_t y = 0; y < pic.height(); ++y) {
+            for (std::uint32_t x = 0; x < pic.width(); ++x)
+                for (int k = 0; k < 3; ++k)
+                    row[3u * x + static_cast<unsigned>(k)] =
+                        static_cast<std::uint8_t>(px[y * pic.width() + x] >> (8 * k));
+            std::fwrite(row.data(), 1, row.size(), f);
+        }
+        std::fclose(f);
+    }
     void log_picture(bool blended) {
+        keep_picture(blended);
         std::FILE* f = picture_log();
         if (!f)
             return;
@@ -1426,9 +1532,16 @@ struct Live {
     dream::render::BlendStats blend_stats;
     bool blend_ok = false, blend_due = false;  // a blend was started and not taken yet
     std::uint64_t blend_frame_no = 0;
+    struct MeasureStart {  // DREAM_MEASURE
+        std::chrono::steady_clock::time_point at{};
+        std::uint64_t thread = 0;
+        ProcessCpu process;
+        std::uint64_t guest = 0;
+    } measure_from;
+    std::uint64_t measure_last = 0;
     std::vector<dream::render::StripPair> interp_pairs;
     dream::render::BlendOptions interp_opts;
-    std::uint64_t interp_rendered = 0, interp_presented = 0, interp_cuts = 0, interp_flashes = 0, interp_jumped = 0,
+    std::uint64_t interp_rendered = 0, interp_presented = 0, interp_cuts = 0, interp_flashes = 0, interp_late = 0, interp_jumped = 0,
                   interp_vertices = 0, interp_matched = 0;
     EvenPresent even;
     double interp_ms = 0.0;       // on the blend thread
@@ -1443,6 +1556,8 @@ struct Live {
     std::uint32_t overlay_w = 0, overlay_h = 0;
     bool overlay_dirty = true;
     dream::render::DisplayList decoder;
+    dream::render::DisplayList redraw_decoder;  // of a picture the port drew itself (ExtraPass)
+    dream::render::FrameTags redraw_tags;
     dream::render::vk::FrameGeometry geometry;
     dream::render::FramebufferInfo shown;
     std::vector<std::uint32_t> pixels;
@@ -1933,6 +2048,9 @@ void usage(const char* argv0, std::FILE* out) {
         "  --sync-display         pace at the display's rate when it is within 0.5%% of the\n"
         "                         game's (60 Hz for a 59.94 Hz game: +0.1%% speed, no repeats)\n"
         "  --fps                  start with the on-screen frame-rate counter showing\n"
+        "  --language NAME       the console's language setting: english (default), german, french,\n"
+        "                        spanish, italian or japanese\n"
+        "  --gpu NAME            draw with this graphics card (as Windows names it); default: chosen\n"
         "  --present-path P       vulkan (default) or dxgi (Windows: flip model, lower latency)\n"
         "  --present-mode M       vsync (default), mailbox or immediate. The default paces the\n"
         "                         whole run to the panel, so --unthrottled with a window measures\n"
@@ -1967,8 +2085,10 @@ void usage(const char* argv0, std::FILE* out) {
         "                         Created, blank and formatted, if the path does not exist. A "
         "file\n"
         "                         that is not a card is refused, never overwritten.\n"
+        "  --vmu2 FILE            a second card image, in the controller's other socket; never created\n"
         "  --no-create-vmu        fail instead of creating a missing card\n"
         "  --unthrottled          run as fast as the host can rather than at the guest's clock\n"
+        "  --fast-until FRAME     the same, but only up to that guest frame (for tests)\n"
         "  --no-audio / --audio   force sound off, or on for a headless run\n"
         "\n"
         "In the window: arrow keys are the d-pad, Z X A S are A B X Y, return is start, Q and W\n"
@@ -2072,6 +2192,8 @@ int main(int argc, char** argv) {
     std::string config, report, sample_file, dump;
     std::string profile_file;          // --profile FILE (dreamcomp): host sampling profiler
     unsigned profile_interval_us = 1000;  // --profile-interval US
+    std::uint64_t fast_until = 0;         // --fast-until FRAME: unthrottled up to there
+    std::uint64_t profile_from = 0;       // --profile-from FRAME: not before this guest frame
     bool stop_on_ta = false;
     // No limit unless one is asked for. A run that stops on its own after a number of frames
     // nobody chose is indistinguishable from a crash, and the flag is right there for the runs
@@ -2086,6 +2208,7 @@ int main(int argc, char** argv) {
     bool no_create_vmu = false;
     // --screenshot-presented: capture what reached the screen rather than the game's own
     // pixels. For looking at the display path -- overlays, letterboxing, the resolve.
+    auto console_language = dream::hle::Language::English;  // --language (dreamcomp)
     bool shot_presented = false;
 #ifdef DREAM_WITH_RENDERER
     // --present-mode: vsync paces the run to the panel, which is right for playing and wrong for
@@ -2136,6 +2259,7 @@ int main(int argc, char** argv) {
     bool interpolate_auto = false;        // --interpolate-auto: only on displays above 60 Hz
     bool inbetween = false;  // --inbetween (dreamcomp): 60 pictures from a 30 fps game
     bool sync_display = false;            // --sync-display (dreamcomp): pace at the display's rate
+    std::string vmu2;  // --vmu2 FILE (dreamcomp): a card for the second socket, only if it is there
     std::string vmu;                  // --vmu FILE: a 128 KB memory-card image in the standard
                                       // layout, as any Dreamcast tool or emulator writes. Writes
                                       // go back to the file. Never committed: owner data.
@@ -2206,6 +2330,8 @@ int main(int argc, char** argv) {
             sample_file = argv[++i];
         else if (!std::strcmp(argv[i], "--profile") && i + 1 < argc)
             profile_file = argv[++i];
+        else if (!std::strcmp(argv[i], "--profile-from") && i + 1 < argc)
+            profile_from = std::strtoull(argv[++i], nullptr, 0);
         else if (!std::strcmp(argv[i], "--profile-interval") && i + 1 < argc)
             profile_interval_us = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 0));
         else if (!std::strcmp(argv[i], "--sample") && i + 1 < argc)
@@ -2224,7 +2350,13 @@ int main(int argc, char** argv) {
             no_create_vmu = true;
         else if (!std::strcmp(argv[i], "--screenshot-presented"))
             shot_presented = true;
+        else if (!std::strcmp(argv[i], "--language") && i + 1 < argc) {
+            if (!dream::hle::language_from_name(argv[++i], console_language))
+                std::fprintf(stderr, "--language %s: not known, staying with English\n", argv[i]);
+        }
 #ifdef DREAM_WITH_RENDERER
+        else if (!std::strcmp(argv[i], "--gpu") && i + 1 < argc)
+            dream::render::vk::preferred_card() = argv[++i];
         else if (!std::strcmp(argv[i], "--present-path") && i + 1 < argc) {
             const char* p = argv[++i];
             using PP = dream::render::vk::Window::PresentPath;
@@ -2293,6 +2425,8 @@ int main(int argc, char** argv) {
             volume_percent = std::clamp(std::atoi(argv[++i]), 0, 100);
         else if (!std::strcmp(argv[i], "--soft-clip"))
             soft_clip = true;
+        else if (!std::strcmp(argv[i], "--vmu2") && i + 1 < argc)
+            vmu2 = argv[++i];
         else if (!std::strcmp(argv[i], "--vmu") && i + 1 < argc)
             vmu = argv[++i];
         else if (!std::strcmp(argv[i], "--dump-ta-frame") && i + 1 < argc)
@@ -2311,6 +2445,10 @@ int main(int argc, char** argv) {
             validation = true;
         else if (!std::strcmp(argv[i], "--unthrottled"))
             unthrottled = true;
+        else if (!std::strcmp(argv[i], "--fast-until") && i + 1 < argc) {
+            fast_until = std::strtoull(argv[++i], nullptr, 0);
+            unthrottled = true;
+        }
         else if (!std::strcmp(argv[i], "--framebuffer-writeback"))
             writeback = true;
         else if (!std::strcmp(argv[i], "--fps"))
@@ -2486,7 +2624,7 @@ int main(int argc, char** argv) {
     // reads the factory partition should not be told it is running on a Japanese machine because
     // that happened to be the hardcoded default.
     const auto region = dream::hle::region_from_name(cfg.region);
-    bios.set_locale(dream::hle::Language::English, region, dream::hle::broadcast_for(region));
+    bios.set_locale(console_language, region, dream::hle::broadcast_for(region));
     sys.install();
     bios.setup_boot(cfg.entry);
     // --bba: network titles look for internet settings in the flash first (Outtrigger: "no (or
@@ -2502,6 +2640,7 @@ int main(int argc, char** argv) {
     // PowerVR core: register block and TA FIFO (headless: lists are parsed and counted, nothing
     // drawn).
     dream::pvr::Core pvr(sys.sched, sys.holly, sys.spg, sys.memory);
+    dream::ExtraPass::get().attach(sys);
     sys.memory.map_mmio(dream::pvr::Core::kRegBase, dream::pvr::Core::kRegEnd, &pvr);
     sys.memory.map_mmio(dream::pvr::Core::kFifoBase, dream::pvr::Core::kFifoEnd, &pvr);
     // The hook fires before the chunk is parsed, so `ta.chunks` is still zero when the stop
@@ -2726,6 +2865,19 @@ int main(int argc, char** argv) {
         card_ptr = card.get();
         maple.attach_expansion(0, 0, std::move(card));
     }
+    // dreamcomp: a second card in the other socket (--vmu2). One that is missing or not a card is
+    // left out with a line in the log: the game still starts with the first.
+    std::unique_ptr<dream::maple::MemoryCard> second_card;
+    if (!vmu2.empty()) {
+        auto card = std::make_unique<dream::maple::MemoryCard>();
+        const bool good = card->load(vmu2) == dream::maple::CardStatus::Ok;
+        std::printf("second memory card %s: %s\n", vmu2.c_str(),
+                    !good               ? "not a readable card image, left out"
+                    : card->formatted() ? "formatted"
+                                        : "present but not formatted");
+        if (good)
+            second_card = std::move(card);
+    }
     maple.attach(0, std::move(pad));
     // dreamcomp: a vibration pack in every attached controller's slot 1, reported to the window
     // as gamepad rumble for that player. `rumble_fn` stays empty headless.
@@ -2738,7 +2890,23 @@ int main(int argc, char** argv) {
         };
         return pack;
     };
-    maple.attach_expansion(0, 1, make_pack(0));
+    // Declared after the bus, so it reports while the card is still there.
+    struct SecondCardLine {
+        const dream::maple::MemoryCard* card;
+        ~SecondCardLine() {
+            if (card)
+                std::printf("second memory card: %llu block reads, %llu block writes, %llu screen writes\n",
+                            static_cast<unsigned long long>(card->block_reads),
+                            static_cast<unsigned long long>(card->block_writes),
+                            static_cast<unsigned long long>(card->screen_writes));
+        }
+    } second_card_line{second_card.get()};
+    if (second_card)  // both in one socket: the game looks in no third
+        maple.attach_expansion(0, 1,
+                               std::make_unique<dream::maple::CardWithPack>(std::move(second_card),
+                                                                            make_pack(0)));
+    else
+        maple.attach_expansion(0, 1, make_pack(0));
     // dreamcomp: the Dreamcast mouse and keyboard (--kbm), each a main device on its own port.
     if (mouse_port >= 0 && mouse_port == keyboard_port) {
         std::fprintf(stderr, "the mouse and the keyboard cannot share port %c\n",
@@ -2987,6 +3155,7 @@ int main(int argc, char** argv) {
         pvr.on_render = [&live, previous_render](const std::vector<std::uint32_t>& stream) {
             if (previous_render)
                 previous_render(stream);
+            dream::ExtraPass::get().picture(stream);  // tests only: nothing expected otherwise
             const auto t0 = std::chrono::steady_clock::now();
             live->render(stream);
             g_render_ns += static_cast<std::uint64_t>(
@@ -3008,9 +3177,35 @@ int main(int argc, char** argv) {
                                  due = std::chrono::steady_clock::time_point{}]() mutable {
             if (previous_vblank)
                 previous_vblank();
-            live->finish_blend();  // part of this frame's work, so counted before the wait below
+            if (profile_from && !profile_file.empty() && sys.spg.frames() >= profile_from) {
+                profile_from = 0;
+                host_profiler_start(profile_file, profile_interval_us);
+            }
+            if (fast_until && sys.spg.frames() >= fast_until) {
+                fast_until = 0;
+                unthrottled = false;
+            }
+            // Part of this frame's work, so counted before the wait below. Half a frame
+            // late is made up in the next one; a blend that takes longer is left out.
+            static const bool always = std::getenv("DREAM_BLEND_WAIT") != nullptr;
+            live->finish_blend(unthrottled || always || due.time_since_epoch().count() == 0
+                                   ? std::chrono::steady_clock::time_point{}
+                                   : due + std::chrono::microseconds(25000));
             const auto vblank_at = std::chrono::steady_clock::now();
             auto& sync = live->sync;
+            if (auto& ms = dream::render::vk::measure(); ms.from && sys.spg.frames() >= ms.from) {
+                const std::uint64_t cycles = thread_cpu_cycles();
+                if (!ms.on) {
+                    ms.on = true;
+                    live->measure_from = {vblank_at, cycles, process_cpu(), sys.ctx.cycles};
+                } else {
+                    ms.add("game thread Mcycles/vblank",
+                           static_cast<double>(cycles - live->measure_last) * 1e-6);
+                    ms.add("cpu work ms/vblank", std::chrono::duration<double, std::milli>(
+                                                     vblank_at - live->pacing.input_read).count());
+                }
+                live->measure_last = cycles;
+            }
             if (live->pacing.input_read.time_since_epoch().count() != 0 &&
                 sync.emu_ms.size() < 2'000'000)
                 sync.emu_ms.push_back(std::chrono::duration<float, std::milli>(
@@ -3464,7 +3659,7 @@ int main(int argc, char** argv) {
     for (auto* e : dream::host::extensions()) e->on_start(sys);
     const auto t0 = std::chrono::steady_clock::now();
     auto run_title = [&] {
-    if (!profile_file.empty())
+    if (!profile_file.empty() && !profile_from)
         host_profiler_start(profile_file, profile_interval_us);
     struct ProfileStop {
         bool on;
@@ -3631,6 +3826,11 @@ int main(int argc, char** argv) {
             static_cast<unsigned long long>(live->written_back), live->renderer.textures().decoded,
             live->renderer.textures().failed, live->renderer.textures().overwritten,
             static_cast<unsigned long long>(live->palette_changes));
+        if (live->window.rebuilds)
+            std::printf("window: swapchain rebuilt %llu times; presents reported %llu suboptimal, %llu out of date\n",
+                        static_cast<unsigned long long>(live->window.rebuilds),
+                        static_cast<unsigned long long>(live->window.present_suboptimal),
+                        static_cast<unsigned long long>(live->window.present_out_of_date));
         if (const auto& r = live->renderer.textures().replacer(); r.active())
             std::printf(
                 "textures: %llu hashed (%.1f ms), %u replaced from the pack (%u failed to load, "
@@ -3639,7 +3839,7 @@ int main(int argc, char** argv) {
                 r.replace_failed, r.load_ms, r.dumped, r.dump_ms);
         if (live->interpolate)
             std::printf(
-                "interpolation: %llu blended frames drawn, %llu presented, %llu camera cuts, %llu would have flashed; "
+                "interpolation: %llu blended frames drawn, %llu presented, %llu camera cuts, %llu would have flashed, %llu left out as late; "
                 "%.1f%% of vertices paired, %llu strips not blended (implausible jump); "
                 "%.2f ms per blend on its own thread; the game waited %.2f ms for it and took "
                 "%.2f ms to draw it\n",
@@ -3647,6 +3847,7 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(live->interp_presented),
                 static_cast<unsigned long long>(live->interp_cuts),
                 static_cast<unsigned long long>(live->interp_flashes),
+                static_cast<unsigned long long>(live->interp_late),
                 live->interp_vertices ? 100.0 * static_cast<double>(live->interp_matched) /
                                             static_cast<double>(live->interp_vertices)
                                       : 0.0,
@@ -3656,6 +3857,20 @@ int main(int argc, char** argv) {
                 live->interp_rendered ? live->interp_draw_ms / static_cast<double>(live->interp_rendered)
                                       : 0.0);
         live->pacing.report();
+        if (const auto& ms = dream::render::vk::measure(); ms.on) {
+            const auto& f = live->measure_from;
+            const ProcessCpu now = process_cpu();
+            std::printf("measure: from frame %llu: %.2f s host, %.2f s guest, game thread %.3f G "
+                        "cycles, process %.3f G cycles, %.2f s of CPU\n",
+                        static_cast<unsigned long long>(ms.from),
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - f.at).count(),
+                        static_cast<double>(sys.ctx.cycles - f.guest) / 200e6,
+                        static_cast<double>(live->measure_last - f.thread) * 1e-9,
+                        static_cast<double>(now.cycles - f.process.cycles) * 1e-9,
+                        now.seconds - f.process.seconds);
+            for (const auto& [what, v] : ms.samples)
+                dream::render::vk::Measure::print(what.c_str(), v);
+        }
         live->sync.report();
         std::printf("textures: %u decoded in %.1f ms, uploads recorded in %.1f ms, %llu dropped "
                     "because the guest rewrote them\n",
@@ -4065,6 +4280,22 @@ std::uint64_t thread_cpu_cycles() {
     return cycles;
 }
 
+ProcessCpu process_cpu() {
+    ProcessCpu p;
+    ULONG64 cycles = 0;
+    QueryProcessCycleTime(GetCurrentProcess(), &cycles);
+    p.cycles = cycles;
+    FILETIME made{}, gone{}, kernel{}, user{};
+    if (GetProcessTimes(GetCurrentProcess(), &made, &gone, &kernel, &user)) {
+        const auto s = [](const FILETIME& f) {
+            return static_cast<double>((static_cast<std::uint64_t>(f.dwHighDateTime) << 32) |
+                                       f.dwLowDateTime) * 1e-7;
+        };
+        p.seconds = s(kernel) + s(user);
+    }
+    return p;
+}
+
 void host_profiler_start(const std::string& file, unsigned interval_us) {
     if (g_prof)
         return;
@@ -4118,6 +4349,7 @@ void host_profiler_start(const std::string&, unsigned) {
     std::printf("profile: --profile is only implemented on Windows so far\n");
 }
 std::uint64_t thread_cpu_cycles() { return 0; }
+ProcessCpu process_cpu() { return {}; }
 void host_profiler_stop() {}
 void precise_sleep_until(std::chrono::steady_clock::time_point t) {
     std::this_thread::sleep_until(t);

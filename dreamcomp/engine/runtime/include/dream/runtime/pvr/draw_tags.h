@@ -34,7 +34,7 @@ struct DrawTags {
     bool keep_points = false;  // blending is on: ports hand the vertices over too
     std::uint32_t current = 0;  // the draw going on, 0 = none known
     std::uint32_t feeding = 0;  // the label of the chunk now entering the TA
-    std::vector<std::uint32_t> ram;  // one label per 32 bytes of the 16 MB of system RAM
+    std::vector<std::uint32_t> ram;  // one label per 32 bytes of system RAM and its first mirror
     std::vector<Draw> draws;         // ring, by id
     std::vector<Point> points;       // ring
     std::uint32_t last_id = 0;
@@ -42,7 +42,7 @@ struct DrawTags {
 
     void enable(bool with_points = true) {
         keep_points = with_points;
-        ram.assign(0x01000000u / 32, 0);
+        ram.assign(0x02000000u / 32, 0);
         draws.assign(kDraws, Draw{});
         points.assign(with_points ? kPoints : 0, Point{});
         enabled = true;
@@ -69,6 +69,16 @@ struct DrawTags {
         points[point_head++ % kPoints] = p;
         ++draws[id % kDraws].count;
     }
+    // Room for `count` vertices side by side, to be filled by the caller; null when there is none
+    // (not recording, or the ring's end is too near: add_point() then).
+    Point* add_points(std::uint32_t id, std::uint32_t count) {
+        const auto at = static_cast<std::uint32_t>(point_head % kPoints);
+        if (!keep_points || count > kPoints - at)
+            return nullptr;
+        point_head += count;
+        draws[id % kDraws].count += count;
+        return &points[at];
+    }
     const Draw* find(std::uint32_t id) const {
         const Draw& d = draws[id % kDraws];
         return id != 0 && d.id == id ? &d : nullptr;
@@ -77,8 +87,8 @@ struct DrawTags {
         return d.count != 0 && d.first + kPoints >= point_head;
     }
 
-    void label(std::uint32_t phys) { ram[(phys & 0x00FFFFFFu) >> 5] = current; }
-    std::uint32_t at(std::uint32_t phys) const { return ram[(phys & 0x00FFFFFFu) >> 5]; }
+    void label(std::uint32_t phys) { ram[(phys & 0x01FFFFFFu) >> 5] = current; }
+    std::uint32_t at(std::uint32_t phys) const { return ram[(phys & 0x01FFFFFFu) >> 5]; }
 };
 
 // One console per process, and ports reach it from hooks that only get the CPU and memory.

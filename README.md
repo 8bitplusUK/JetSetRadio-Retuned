@@ -2,8 +2,8 @@
 
 Brought to you by **8bitplus** ([www.8bitplus.co.uk](https://www.8bitplus.co.uk)).
 
-**Version 1.1.3**: rivals keep to their routes when you turn the camera, your own graffiti is saved and shown, steady garage floor with Smooth 60, no mouse pointer in fullscreen play. See [CHANGELOG.md](CHANGELOG.md) and
-[the release notes](docs/releases/1.1.3.md).
+**Version 1.2.0**: City Explore, your own pictures as graffiti, Redraw 60, four languages, choice of graphics card. See [CHANGELOG.md](CHANGELOG.md) and
+[the release notes](docs/releases/1.2.0.md).
 
 A static recompilation of the Sega Dreamcast game *Jet Set Radio* (Europe, MK-5105850) to a native
 Windows program, built with [dreamcomp](dreamcomp/README.md) on
@@ -18,8 +18,12 @@ machine. Nothing from the disc leaves your computer or goes into this repository
 ## Features
 
 - Plays at the original speed, with music and sound effects.
+- **City Explore** (the garage's EXPLORE sign): fly a free camera round every part of the city, with its traffic and people.
+- **Your own pictures as graffiti** (start menu > Graffiti), in all three sizes.
 - **Smooth 60** (off by default): the game draws 30 pictures a second, as on the Dreamcast; this adds one
   between every two, for smoother movement at the same game speed.
+- **Redraw 60** (off by default, experimental): as Smooth 60, but in the levels the game draws the added pictures itself, with
+  fewer flaws. Asks more of the processor; playable on a Core i7-7700 with a GeForce GTX 1050.
 - **Camera on the right stick**, with speed and invert settings. **L** still snaps the camera behind you.
 - **Grind Boost** (Mods page, off by default): press **X** on a rail for more speed, sparks and a new stance.
 - The garage's music player in colour (Mods page, on by default).
@@ -28,6 +32,8 @@ machine. Nothing from the disc leaves your computer or goes into this repository
 - Widescreen at 4:3, 16:10, 16:9 or 21:9 (16:9 by default), with the HUD kept in proportion and
   scenery drawn out to the edges of the picture.
 - Resolution up to 8x the console's.
+- Choice of the graphics card that draws the game, on PCs with more than one.
+- The European disc's four languages: English, German, French and Spanish.
 - Characters and effects drawn with per-pixel transparency sorting.
 - Game controllers, or the keyboard.
 - **Escape** opens the menu and pauses the game: display, audio, controls, restart and quit.
@@ -119,7 +125,9 @@ the Updates card.
 - In widescreen, the last letters of "NOW LOADING" can appear late while it slides in.
 - With **Smooth 60**, a small flaw may flash up now and then. **Original 30** shows only the game's own
   pictures.
-- See the release notes for what has and has not been tested: [1.1.3](docs/releases/1.1.3.md), [1.1.2](docs/releases/1.1.2.md),
+- With **Redraw 60**, the timer, HUD and some small effects still move at 30 pictures a second in the levels.
+- See the release notes for what has and has not been tested: [1.2.0](docs/releases/1.2.0.md),
+  [1.1.3](docs/releases/1.1.3.md), [1.1.2](docs/releases/1.1.2.md),
   [1.1.1](docs/releases/1.1.1.md),
   [1.1.0](docs/releases/1.1.0.md).
 

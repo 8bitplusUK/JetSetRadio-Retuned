@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <optional>
+#include <utility>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -133,6 +135,17 @@ struct Overlay::Impl {
     DrawMode want;
     Image front;
     bool want_open = false, want_hud = false, stop = false;
+    // The port's list (list_page.h), under q: the one to show, and the answer to the last one.
+    std::optional<ListPage> want_list;
+    std::optional<std::string> list_result;
+    std::atomic<bool> list_up{false};
+    void answer_list(const std::string& id) {
+        if (!list_up.exchange(false))
+            return;
+        std::printf("overlay: list answered (%s)\n", id.empty() ? "closed" : id.c_str());
+        std::lock_guard<std::mutex> lock(q);
+        list_result = id;
+    }
     std::uint64_t vblank_frame = 0;
     bool shot_pending = false;
     std::string pending_shot;
@@ -259,11 +272,14 @@ struct Overlay::Impl {
             evs.swap(events);
             const bool do_open = want_open, do_hud = want_hud;
             want_open = want_hud = false;
+            auto list = std::exchange(want_list, std::nullopt);
             const DrawMode mode = want;
             const std::uint64_t frame = vblank_frame;
             lock.unlock();
             if (do_hud)
                 open_hud(hud_list.load());
+            if (list && !open_list(std::move(*list)))
+                answer_list({});
             work(evs, do_open, mode, frame);
             lock.lock();
         }
@@ -566,6 +582,10 @@ struct Overlay::Impl {
                     ctx.applied();
             });
         };
+        host.list_picked = [this](const std::string& id) {
+            answer_list(id);
+            close();
+        };
         host.bindings_path = [] {
             const auto& hc = dream::host::host_controls();
             return hc.bindings_path ? hc.bindings_path() : std::string();
@@ -608,6 +628,23 @@ struct Overlay::Impl {
         std::printf("overlay: HUD editor open\n");
     }
 
+    bool open_list(ListPage page) {
+        if (!init()) {
+            open = false;
+            return false;
+        }
+        if (hud_mode.exchange(false) && hud) {
+            hud->hide();
+            ui->set_visible(true);
+        }
+        need_render = true;
+        laid_out = DrawMode{};
+        ui->refresh_pads();
+        ui->open_list(std::move(page));
+        std::printf("overlay: list open\n");
+        return true;
+    }
+
     void open_menu() {
         if (!init()) {
             // No menu to show: Escape still has to end the game somehow.
@@ -634,6 +671,7 @@ struct Overlay::Impl {
         if (!open.exchange(false))
             return;
         std::printf("overlay: closed\n");
+        answer_list({});
     }
 
     bool map(float wx, float wy, unsigned window_id, float& cx, float& cy) const {
@@ -974,6 +1012,24 @@ struct Overlay::Impl {
 
 Overlay::Overlay(const OverlayContext& ctx) : impl_(new Impl(ctx)) {}
 Overlay::~Overlay() { delete impl_; }
+
+void Overlay::show_list(ListPage page) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->q);
+        impl_->want_list = std::move(page);
+        impl_->list_result.reset();
+        impl_->list_up = true;
+        impl_->open = true;  // the game is held from here on
+    }
+    impl_->cv.notify_one();
+}
+bool Overlay::list_answer(std::string& id) {
+    std::lock_guard<std::mutex> lock(impl_->q);
+    if (!impl_->list_result)
+        return false;
+    id = *std::exchange(impl_->list_result, std::nullopt);
+    return true;
+}
 
 bool Overlay::on_event(const void* sdl_event) {
     if (!sdl_event)

@@ -201,7 +201,8 @@ void Core::start_render() {
     ++renders;
     if (on_render)
         on_render(ta.stream);
-    const std::uint64_t cycles = render_base_cycles + render_cycles_per_word * ta.stream.size();
+    const std::uint64_t cycles = render_base_cycles + 
+        render_cycles_per_word * std::min<std::uint64_t>(ta.stream.size(), render_words_charged);
     sched_.request(render_event_, cycles);
 }
 

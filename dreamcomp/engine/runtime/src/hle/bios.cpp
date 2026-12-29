@@ -290,7 +290,7 @@ std::uint64_t Bios::gd_ticks() const noexcept {
     // Flycast's rate model: large transfers at the GD-ROM's 1.8 MB/s (a 5-sector batch per
     // million cycles), small ones at the G1 bus rate.
     const std::uint64_t len = static_cast<std::uint64_t>(gd_.read_remaining) * 2048;
-    return len > 10240 ? 1'000'000 : std::max<std::uint64_t>(len * 2, 1000);
+    return len > 10240 ? 1'000'000 / disc_speed : std::max<std::uint64_t>(len * 2, 1000);
 }
 
 void Bios::gd_start_read() {

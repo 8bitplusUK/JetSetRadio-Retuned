@@ -39,6 +39,8 @@ bool Sink::open(unsigned rate) {
         close();
         return false;
     }
+    if (std::getenv("DREAM_AUDIO_MUTE"))  // tests on somebody's PC: the real device, unheard
+        SDL_SetAudioStreamGain(stream_, 0.0f);
     block_.reserve(kBlockFrames * 2);
     return true;
 }
@@ -70,8 +72,16 @@ void Sink::push(std::int16_t left, std::int16_t right) {
         return;
     const unsigned queued = queued_samples();
     // Ran dry since the last block (not counting the very first fill): something was audible.
-    if (queued == 0 && blocks > 0)
+    // SDL's resampler keeps a few samples back, so a dry queue is rarely quite empty.
+    constexpr unsigned kDry = 200;
+    if (queued < kDry && blocks > 0) {
         ++underruns;
+        static const bool trace = std::getenv("DREAM_AUDIO_TRACE") != nullptr;
+        if (trace)
+            std::fprintf(stderr, "audio: dry at %llu ms, %u queued, block %llu\n",
+                         static_cast<unsigned long long>(SDL_GetTicks()), queued,
+                         static_cast<unsigned long long>(blocks));
+    }
     if (rate_control && target > 0) {
         // Proportional control on the queue error, clamped. Above target: play slightly faster.
         const float error = (static_cast<float>(queued) - static_cast<float>(target)) /

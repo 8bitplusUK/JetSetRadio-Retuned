@@ -34,6 +34,11 @@ private:
     bool dirty_ = false;
 };
 
+// The setting `smooth60` asks for pictures between the game's own: `true`, or `redraw` (PortInfo::redraw60).
+inline bool smooth60_on(const Settings& s) {
+    return s.get_bool("smooth60", false) || s.get("smooth60") == "redraw";
+}
+
 // The platform config directory for `port_id` (created on demand by save()).
 std::filesystem::path default_config_dir(const std::string& port_id);
 

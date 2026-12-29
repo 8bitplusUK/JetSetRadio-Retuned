@@ -19,7 +19,8 @@ still derived from it. `.gitignore` ignores `texture_dump/` and `texture_packs/`
 content hash (the same as in a pack's file name) and a function that gets the RGBA8 pixels. The
 code can hold outlines and colours of our own and take the shading from the player's own disc, so
 nothing derived from the game is shipped. A pack's image for the same texture wins, a dump still
-writes the original. With `key` it follows an on / off setting (a row from `PortInfo::extras`).
+writes the original. `format` (as in a file name, "4444") keeps other textures of that
+size from being hashed. With `key` it follows an on / off setting (a row from `PortInfo::extras`).
 
 ## Using it
 

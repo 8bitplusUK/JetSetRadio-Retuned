@@ -13,6 +13,7 @@
 #include "dream/render/vk/context.h"
 #include "dream/render/vk/resources.h"
 #include "dream/render/vk/texture_cache.h"
+#include "dream/render/vk/gpu_timer.h"
 
 #include <vulkan/vulkan.h>
 
@@ -81,6 +82,7 @@ public:
     VkDescriptorSetLayout oit_set_layout() const noexcept { return oit_set_layout_; }
     // Decodes and uploads every texture the frame needs. Call outside the render pass.
     void prepare(VkCommandBuffer upload, const Frame& frame);
+    GpuTimer* timer = nullptr;  // set by the target being drawn (DREAM_MEASURE)
     // Bring-up aid: draw every list with blending off, to see the geometry a frame contains
     // without transparency hiding any of it.
     bool draw_all_lists = false;
@@ -88,7 +90,8 @@ public:
     const std::string& error() const noexcept { return error_; }
     // Diagnostics from the last draw.
     std::uint32_t drawn_polygons = 0, drawn_vertices = 0, pipelines = 0, textured_polygons = 0,
-                  blended_polygons = 0, punch_through_polygons = 0, modifier_triangles = 0;
+                  blended_polygons = 0, punch_through_polygons = 0, modifier_triangles = 0,
+                  draw_calls = 0;
 
 private:
     // The pipeline state a polygon can vary. Packed so it can key the cache.

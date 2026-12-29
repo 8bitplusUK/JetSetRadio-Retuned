@@ -41,7 +41,7 @@ T Arm7::read(std::uint32_t addr) {
     addr &= 0x00FFFFFFu;
     if (addr < 0x800000u) {
         T v;
-        std::memcpy(&v, bus_.aram() + (addr & (kAramMask - (sizeof(T) - 1))), sizeof(T));
+        std::memcpy(&v, aram_ + (addr & (kAramMask - (sizeof(T) - 1))), sizeof(T));
         if (sizeof(T) == 4 && (addr & 3u)) {  // unaligned word loads rotate, as on the ARM7
             const unsigned sf = (addr & 3u) * 8;
             const std::uint32_t w = static_cast<std::uint32_t>(v);
@@ -56,7 +56,7 @@ template <typename T>
 void Arm7::write(std::uint32_t addr, T value) {
     addr &= 0x00FFFFFFu;
     if (addr < 0x800000u) {
-        std::memcpy(bus_.aram() + (addr & (kAramMask - (sizeof(T) - 1))), &value, sizeof(T));
+        std::memcpy(aram_ + (addr & (kAramMask - (sizeof(T) - 1))), &value, sizeof(T));
         return;
     }
     bus_.arm_reg_write(addr & 0x7FFFu, static_cast<std::uint32_t>(value), sizeof(T));
@@ -64,7 +64,7 @@ void Arm7::write(std::uint32_t addr, T value) {
 
 std::uint32_t Arm7::fetch(std::uint32_t addr) {
     std::uint32_t v;
-    std::memcpy(&v, bus_.aram() + (addr & kAramMask & ~3u), 4);
+    std::memcpy(&v, aram_ + (addr & kAramMask & ~3u), 4);
     return v;
 }
 
@@ -308,6 +308,7 @@ void Arm7::run(int cycles) {
     if (!enabled_)
         return;
     static Watch watch;
+    aram_ = bus_.aram();
     ticks_ -= cycles;
     while (ticks_ < 0 && enabled_) {
         if (r_[INTR_PEND].I)

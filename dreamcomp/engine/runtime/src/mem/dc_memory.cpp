@@ -60,8 +60,8 @@ void FaultLog::clear() {
 // ---- DcMemory ----------------------------------------------------------------------------------
 
 DcMemory::DcMemory()
-    : ram_(new std::uint8_t[kRamSize]()),
-      vram_(new std::uint8_t[kVramSize]()),
+    : ram_(new std::uint8_t[kRamRoom]()),
+      vram_(new std::uint8_t[kVramRoom]()),
       aram_(new std::uint8_t[kAramSize]()),
       bios_(new std::uint8_t[kBiosSize]()),
       flash_(new std::uint8_t[kFlashSize]()),
@@ -97,7 +97,60 @@ std::uint32_t DcMemory::vram_map32(std::uint32_t offset32) noexcept {
     return rv;
 }
 
+void DcMemory::save(Saved& s) {
+    s.hash_writes = hash_writes;
+    hash_writes = false;
+    refresh_fast_path();
+    const std::size_t bytes = kRamSize + extra_ram;
+    if (s.ram.size() != bytes)
+        s.ram.resize(bytes);
+    std::memcpy(s.ram.data(), ram_.get(), bytes);
+    std::memcpy(s.ocram.data(), ocram_.get(), s.ocram.size());
+    std::memcpy(s.sq.data(), sq_, sizeof sq_);
+    std::memcpy(s.ccn.data(), ccn_, sizeof ccn_);
+    std::memcpy(s.qacr, qacr_, sizeof qacr_);
+    s.tra = tra;
+    s.expevt = expevt;
+    s.intevt = intevt;
+}
+
+void DcMemory::restore(const Saved& s, bool with_ram) {
+    if (with_ram)
+        std::memcpy(ram_.get(), s.ram.data(), s.ram.size());
+    std::memcpy(ocram_.get(), s.ocram.data(), s.ocram.size());
+    std::memcpy(sq_, s.sq.data(), sizeof sq_);
+    std::memcpy(ccn_, s.ccn.data(), sizeof ccn_);
+    std::memcpy(qacr_, s.qacr, sizeof qacr_);
+    tra = s.tra;
+    expevt = s.expevt;
+    intevt = s.intevt;
+    hash_writes = s.hash_writes;
+    refresh_fast_path();
+}
+
 DcMemory::Target DcMemory::resolve(std::uint32_t a, unsigned size, bool write) {
+    const Target t = resolve_any(a, size, write);
+    return hold ? held(t, a & 0x1FFFFFFFu, write) : t;
+}
+
+DcMemory::Target DcMemory::held(Target t, std::uint32_t phys, bool write) {
+    if (t.kind == Target::kMmio) {
+        held_device = t.mmio;
+        t.mmio = hold;
+    } else if (t.kind == Target::kBytes && write) {
+        const auto in = [&t](const std::unique_ptr<std::uint8_t[]>& p, std::uint32_t bytes) {
+            return t.bytes >= p.get() && t.bytes < p.get() + bytes;
+        };
+        const bool video = in(vram_, kVramRoom);
+        if (video || in(aram_, kAramSize) || in(flash_, kFlashSize) || in(bios_, kBiosSize)) {
+            ++(video ? held_vram : held_other);
+            t.bytes = held_store_ + (phys & 0x1Cu & ~7u);
+        }
+    }
+    return t;
+}
+
+DcMemory::Target DcMemory::resolve_any(std::uint32_t a, unsigned size, bool write) {
     Target t;
     // P4: store queues, then the on-chip module registers.
     if ((a & 0xE0000000u) == 0xE0000000u) {
@@ -112,6 +165,10 @@ DcMemory::Target DcMemory::resolve(std::uint32_t a, unsigned size, bool write) {
                 on_device_access();
             t.mmio = h;
             t.mmio_addr = a;
+            return t;
+        }
+        if (hold) {
+            ++held_unmapped;
             return t;
         }
         if (on_unmapped)
@@ -150,12 +207,13 @@ DcMemory::Target DcMemory::resolve(std::uint32_t a, unsigned size, bool write) {
         case 1: {  // area 1: VRAM, 64-bit view at +0x0000000, 32-bit view at +0x1000000, mirrors
             const std::uint32_t off = phys & 0x007FFFFFu;
             t.kind = Target::kBytes;
-            t.bytes = vram_.get() + ((phys & 0x01000000u) ? vram_map32(off) : off);
+            t.bytes = vram_.get() + ((phys & 0x01000000u) ? vram_map32(off) : off | (phys & extra_vram));
             return t;
         }
         case 3: {  // area 3: main RAM and its three mirrors
             t.kind = Target::kBytes;
-            t.bytes = ram_.get() + (phys & (kRamSize - 1));
+            t.bytes = ram_.get() + (phys & (kRamSize - 1)) +
+                      ((phys & 0x03000000u) == 0x01000000u ? extra_ram : 0u);
             return t;
         }
         default:
@@ -167,6 +225,10 @@ DcMemory::Target DcMemory::resolve(std::uint32_t a, unsigned size, bool write) {
             on_device_access();
         t.mmio = h;
         t.mmio_addr = phys;
+        return t;
+    }
+    if (hold) {
+        ++held_unmapped;
         return t;
     }
     if (on_unmapped)

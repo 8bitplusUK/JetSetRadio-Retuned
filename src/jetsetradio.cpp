@@ -1,14 +1,23 @@
 // Jet Set Radio (PAL): what this port tells dreamcomp. Game facts with sources: docs/GAME-INTERNALS.md.
+#include "dream/runtime/maple/maple.h"
+#include "graffiti.h"
+#include "halfway.h"
+#include "explore_sign.h"
 #include "radio_colours.h"
 #include "dreamcomp/hook.h"
+#include "dreamcomp/idle.h"
+#include "dreamcomp/list_page.h"
 #include "dreamcomp/port.h"
 #include "dreamcomp/settings.h"
 
 #include <array>
 #include <map>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <utility>
+#include <string>
+#include <thread>
 #include <vector>
 #include <algorithm>
 #include <bit>
@@ -18,7 +27,17 @@
 #include <cstdlib>
 #include <cstring>
 
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#undef far
+#undef near
+#endif
+#include "dream/runtime/extra_pass.h"
 #include "dream/runtime/host_ext.h"
+#include "dream/runtime/hle/bios.h"
+#include "dream/runtime/pvr/core.h"
 #include "dream/runtime/pvr/draw_tags.h"
 #include "dream/runtime/system.h"
 
@@ -28,7 +47,15 @@ void fn_0c27a400(dream::sh4::Ctx& c, dream::Memory& m);
 void fn_0c27a558(dream::sh4::Ctx& c, dream::Memory& m);
 void fn_0c27a08c(dream::sh4::Ctx& c, dream::Memory& m);
 void fn_0c044874(dream::sh4::Ctx& c, dream::Memory& m);
+void fn_0c0b34d0(dream::sh4::Ctx& c, dream::Memory& m);  // the draw pass
+void fn_0c0ef47c(dream::sh4::Ctx& c, dream::Memory& m);
+void fn_0c0b3d9c(dream::sh4::Ctx& c, dream::Memory& m);
+void fn_0c05e004(dream::sh4::Ctx& c, dream::Memory& m);
+void fn_0c05e0cc(dream::sh4::Ctx& c, dream::Memory& m);
+void fn_0c0f0108(dream::sh4::Ctx& c, dream::Memory& m);
 }
+
+static void explore_vblank(dream::System& sys);  // City Explore, below
 
 namespace {
 
@@ -112,8 +139,48 @@ void log_tasks(dream::System& sys, std::uint64_t vblank) {
     for (std::uint32_t i = 0; on && i < alive.size(); ++i) {
         const bool now = sys.memory.read32(kTasks + 4u * i) != 0;
         if (now != std::exchange(alive[i], now))
-            std::printf("task %llu: 0x%x %s\n", static_cast<unsigned long long>(vblank), i,
-                        now ? "made" : "gone");
+            std::printf("task %llu: 0x%x %s %08x\n", static_cast<unsigned long long>(vblank), i,
+                        now ? "made" : "gone", now ? sys.memory.read32(sys.memory.read32(kTasks + 4u * i) + 8u) : 0u);
+    }
+}
+
+// JSR_PATH_LOG=1: the player's place at every vblank, to the bit, as work/tools-path/flycast.lua logs
+// it in Flycast: the title sequence replays recorded input, so the two must be the same.
+void log_path(dream::Memory& m, std::uint64_t vblank) {
+    static const bool on = std::getenv("JSR_PATH_LOG") != nullptr;
+    const std::uint32_t p = on ? m.read32(kTasks + 4u * 0x6Au) : 0u;
+    if (p)
+        std::printf("v %llu p %08x %08x %08x %08x state %x stick %08x %08x rnd %08x\n",
+                    static_cast<unsigned long long>(vblank), p, m.read32(p + 0xB8), m.read32(p + 0xBC),
+                    m.read32(p + 0xC0), m.read32(p + 0x80), m.read32(0x8C2E612C), m.read32(0x8C2E6130),
+                    m.read32(0x8C105300));
+    // JSR_PLAYER_WAY=file (tests): the player is put where the file says, by vblanks since rivals appeared.
+    static const auto way = [] {
+        std::map<std::uint64_t, std::array<std::uint32_t, 3>> w;
+        const char* name = std::getenv("JSR_PLAYER_WAY");
+        if (FILE* f = name ? std::fopen(name, "r") : nullptr) {
+            unsigned long long k;
+            std::array<std::uint32_t, 3> at;
+            while (std::fscanf(f, "%llu %x %x %x", &k, &at[0], &at[1], &at[2]) == 4) w[k] = at;
+            std::fclose(f);
+        }
+        return w;
+    }();
+    static std::uint64_t rivals_at = 0;
+    if (!rivals_at && m.read32(kTasks + 4u * 0x6Bu))
+        rivals_at = vblank;
+    if (const auto at = way.find(vblank - rivals_at); p && rivals_at && at != way.end())
+        for (std::uint32_t i = 0; i < 3; ++i) m.write32(p + 0xB8u + 4u * i, at->second[i]);
+    // Everyone else on the player's step (rivals), every second vblank: number, character, place, state.
+    if (!p || (vblank & 1))
+        return;
+    const std::uint32_t step = m.read32(p + 8u);
+    for (std::uint32_t i = 0; i < 0xA06; ++i) {
+        const std::uint32_t t = i == 0x6Au ? 0u : m.read32(kTasks + 4u * i);
+        if (t && m.read32(t + 8u) == step)
+            std::printf("r %llu %x char %u at %.2f %.2f %.2f state %x\n", static_cast<unsigned long long>(vblank), i,
+                        m.read32(t + 0x7C), dreamcomp::read_f32(m, t + 0xB8), dreamcomp::read_f32(m, t + 0xBC),
+                        dreamcomp::read_f32(m, t + 0xC0), m.read32(t + 0x80));
     }
 }
 
@@ -252,6 +319,21 @@ void close_model(dream::Memory& m, bool drawn) {
         }
         // Point n is slot n; one this object has not filled has no distance.
         tags.begin_points(g_model_draw);
+        // A model has hundreds of vertices and a city hundreds of models: copied straight from RAM.
+        const std::uint32_t from = (buffer + at) & 0x00FFFFFFu;
+        if (m.fast_ram && from + kSlots * stride <= 0x01000000u) {
+            if (auto* to = tags.add_points(g_model_draw, g_slot_end)) {
+                const std::uint8_t* p = m.fast_ram + from;
+                for (std::uint32_t i = 0; i < g_slot_end; ++i, p += stride)
+                    if (g_slots.test(i))
+                        std::memcpy(&to[i], p, 12);
+                    else
+                        to[i] = {0.0f, 0.0f, 0.0f};
+                g_model_draw = 0;
+                tags.end(g_object_draw);
+                return;
+            }
+        }
         for (std::uint32_t i = 0; i < g_slot_end; ++i) {
             const std::uint32_t p = buffer + i * stride + at;
             if (g_slots.test(i))
@@ -274,6 +356,9 @@ class Outlines {
 public:
     float thickness = 1.0f;  // times the game's own
 
+    bool learn = true;       // off in an extra draw pass: that one leaves nothing behind
+    void forget() { moved_.clear(); }  // memory has been put back by other means
+
     void before(dream::Memory& m, std::uint32_t model) {
         after(m);
         if (thickness <= 1.0f || !in_ram(model))
@@ -281,6 +366,12 @@ public:
         const std::uint32_t vertices = m.read32(model), strips = m.read32(model + 4);
         if (!in_ram(vertices) || !in_ram(strips))
             return;
+        if (!learn) {
+            const auto it = models_.find(model);
+            if (it != models_.end() && it->second.check == check(m, vertices, strips, it->second))
+                move(m, it->second);
+            return;
+        }
         Entry& e = models_[model];
         if (e.check == 0 || e.check != check(m, vertices, strips, e)) {
             e = Entry{};
@@ -294,20 +385,7 @@ public:
             if (slot < kSlots && slots_[slot].model && slots_[slot].model != model)
                 if (auto it = models_.find(slots_[slot].model); it != models_.end())
                     it->second.shell.try_emplace(slots_[slot].at, e.offset);
-        for (const auto& [at, offset] : e.shell) {
-            const float nx = dreamcomp::read_f32(m, at + 12), ny = dreamcomp::read_f32(m, at + 16),
-                        nz = dreamcomp::read_f32(m, at + 20);
-            const float n = std::sqrt(nx * nx + ny * ny + nz * nz);
-            if (!(n > 0.1f && n < 10.0f))
-                continue;
-            const float by = offset * (thickness - 1.0f) / n;
-            const float normal[3] = {nx, ny, nz};
-            for (std::uint32_t k = 0; k < 3; ++k) {
-                const std::uint32_t was = m.read32(at + 4 * k);
-                moved_.push_back({at + 4 * k, was});
-                dreamcomp::write_f32(m, at + 4 * k, std::bit_cast<float>(was) - normal[k] * by);
-            }
-        }
+        move(m, e);
     }
     void after(dream::Memory& m) {
         for (auto it = moved_.rbegin(); it != moved_.rend(); ++it) m.write32(it->first, it->second);
@@ -323,6 +401,22 @@ private:
         std::map<std::uint32_t, float> shell;  // vertex address -> how far off the body it is
         std::vector<std::uint32_t> borrowed;   // slots its shell uses but another part fills
     };
+    void move(dream::Memory& m, const Entry& e) {
+        for (const auto& [at, offset] : e.shell) {
+            const float nx = dreamcomp::read_f32(m, at + 12), ny = dreamcomp::read_f32(m, at + 16),
+                        nz = dreamcomp::read_f32(m, at + 20);
+            const float n = std::sqrt(nx * nx + ny * ny + nz * nz);
+            if (!(n > 0.1f && n < 10.0f))
+                continue;
+            const float by = offset * (thickness - 1.0f) / n;
+            const float normal[3] = {nx, ny, nz};
+            for (std::uint32_t k = 0; k < 3; ++k) {
+                const std::uint32_t was = m.read32(at + 4 * k);
+                moved_.push_back({at + 4 * k, was});
+                dreamcomp::write_f32(m, at + 4 * k, std::bit_cast<float>(was) - normal[k] * by);
+            }
+        }
+    }
     struct Slot {
         std::uint32_t model = 0, at = 0;
     };
@@ -695,10 +789,60 @@ struct GrindBoost {
 };
 GrindBoost g_boost;
 
+// Redraw 60 (smooth60 = redraw): see DrawKeep. JSR_REDRAW_TEST, for tests, comes before the setting.
+const int g_redraw_env = std::getenv("JSR_REDRAW_TEST") ? std::atoi(std::getenv("JSR_REDRAW_TEST")) : 0;
+int g_redraw_test = g_redraw_env;
+const float g_redraw_t = std::getenv("JSR_REDRAW_T") ? static_cast<float>(std::atof(std::getenv("JSR_REDRAW_T"))) : g_redraw_test == 4 ? 1.0f : 0.5f;
+Halfway g_halfway;
+std::map<std::string, unsigned> g_redraw_not;  // pictures without one between, by reason
+std::uint32_t g_draw_task = 0;                 // being drawn
+bool exploring();
+struct RedrawReport {
+    ~RedrawReport() {
+        if (g_redraw_not.empty()) return;
+        const auto& n = g_halfway.counts;
+        std::printf("redraw: moved half way: %llu things, %llu skaters (%llu not), %llu cars, %llu people; cut %llu\n",
+                    static_cast<unsigned long long>(n.matrices), static_cast<unsigned long long>(n.poses),
+                    static_cast<unsigned long long>(n.poses_not), static_cast<unsigned long long>(n.traffic),
+                    static_cast<unsigned long long>(n.walkers), static_cast<unsigned long long>(n.cuts));
+        for (const auto& [why, k] : g_redraw_not) std::printf("redraw: none: %s %u\n", why.c_str(), k);
+    }
+} g_redraw_report;
+// With JSR_REDRAW_TEST=3, F9 changes between Smooth 60 and Redraw 60, with a sound: the higher one is Redraw 60.
+void redraw_switch(bool smooth, bool redraw) {
+    auto& extra = dream::ExtraPass::get();
+    if (!g_redraw_env) g_redraw_test = redraw ? 3 : 0;
+    if (g_redraw_test < 3) {
+        if (std::exchange(extra.wanted, false) && smooth) dream::pvr::draw_tags().record_points();
+        return;
+    }
+    static bool on = true, held = false;
+#ifdef _WIN32
+    unsigned long owner = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &owner);
+    const bool down = owner == GetCurrentProcessId() && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+    if (g_redraw_env && down && !std::exchange(held, down)) {
+        on = !on;
+        std::thread([up = on] { Beep(up ? 1200 : 500, 120); }).detach();
+        std::printf("redraw: now %s at vblank %llu\n", on ? "Redrawn 60" : "Smooth 60",
+                    static_cast<unsigned long long>(g_cam.vblank));
+    }
+    held = down;
+#endif
+    // Not in City Explore: a whole city takes too long to draw twice. Smooth 60 has to be on: its place is used.
+    static const bool city = std::getenv("JSR_REDRAW_CITY") != nullptr;  // for tests
+    extra.wanted = on && smooth && (city || !exploring());
+    auto& tags = dream::pvr::draw_tags();
+    if (smooth && tags.enabled && !tags.points.empty() && !extra.wanted) tags.keep_points = true;
+}
+
 void camera_settings(dream::System& sys, dreamcomp::Settings& s) {
     ++g_cam.vblank;
+    redraw_switch(dreamcomp::smooth60_on(s), s.get("smooth60", "") == "redraw");
     g_boost.vblank = g_cam.vblank;
     log_tasks(sys, g_cam.vblank);
+    log_path(sys.memory, g_cam.vblank);
+    explore_vblank(sys);
     g_boost.on = s.get_bool("grind_boost", false);
     g_outlines.thickness = std::clamp(static_cast<float>(std::atof(s.get("outline", "1").c_str())), 1.0f, 4.0f);
     // JSR_CAMERA_DEMO=1: the stick also works in demos, which grind; for tests.
@@ -878,10 +1022,9 @@ const dreamcomp::PortInfo kInfo = [] {
     // at one 1/w (0.0118), which the shared-depth test took for HUD and squeezed a second time.
     p.hud.min_shared = 0xFFFFFFFFu;
     p.draw_tags = true;
+    p.redraw60 = true;
     p.camera_stick = true;
     p.on_vblank = &camera_settings;
-    // Not yet: idle skip (docs/PLAN.md phase 04).
-    //
     // Frame interpolation off by default (fps = 60; a player can still choose auto or 120). On the
     // owner's 175 Hz display the default (auto) blended frames, and the blended frames tore moving
     // characters at their edges: only 72-76 % of vertices pair between consecutive frames in this
@@ -897,6 +1040,13 @@ const dreamcomp::PortInfo kInfo = [] {
                  "the next time you open it.", true}};
     p.repaints = {{1024, 1024, 0x5DB958A2BFC884C1ull, &paint_radio, "radio_colour"},
                   {128, 128, 0x721F808DFCB171E1ull, &paint_radio_dial, "radio_colour"}};
+    // The garage's INTERNET sign, which opens City Explore: one pair of pictures per language.
+    for (const std::uint64_t hash : {0x63AC69B28A556D63ull, 0xEA78F6798BB70075ull, 0x09E4E3A2122E58C4ull, 0xEA7210C9678E409Bull})
+        p.repaints.push_back({256, 256, hash, &paint_sign_white, nullptr, true, "4444"});
+    for (const std::uint64_t hash : {0xB53DDD5F89009AE0ull, 0x23E94996724F186Bull, 0x6CC39277ED8B8367ull, 0x435872C0F26C8FFBull})
+        p.repaints.push_back({512, 512, hash, &paint_sign_blue, nullptr, true, "4444"});
+    p.languages = {{"english", "English"}, {"german", "Deutsch"}, {"french", "Fran\xC3\xA7" "ais"}, {"spanish", "Espa\xC3\xB1ol"}};
+    p.pictures = &graffiti_import();
     p.default_settings = "fps=60;aspect=16:9";
     return p;
 }();
@@ -933,6 +1083,14 @@ static void camera_log(dream::Memory& m) {
 // So only the camera of the player's own task is touched.
 static bool g_own_camera = false;  // in one of these routines now, for the player
 static bool own_camera(dream::Memory& m, std::uint32_t skater) { return skater == m.read32(kTasks + 4u * 0x6Au); }
+
+// The wait for the next picture (0x8C227A58): the clock jumps over its empty passes. Bit-identical;
+// DREAMCOMP_NO_IDLE_SKIP=1 spins as before (GAME-INTERNALS "Idle skip").
+dreamcomp::IdleWait g_wait{.return_pc = 0x0C227A60, .flag = 0x8C32F470, .pass_cycles = 22};
+DC_HOOK_ENTRY(idle_wait) {
+    g_wait.on_call(c, m);
+    return false;
+}
 
 DC_HOOK_ENTRY(camera_follow) {
     g_own_camera = own_camera(m, c.r[5]);
@@ -1039,17 +1197,6 @@ DC_HOOK_ENTRY(notice_screens) {
     return false;
 }
 
-// 0x8C03E4B8 looks for the nearest of a stage's spots, with a count from a table for stages 0 to 3. In
-// stage 4 the console reads the word behind the table: a saved return address, 0x8C......, negative, so
-// it looks at nothing and answers 0. Here return addresses are saved as 0x0C......: a loop over 200
-// million entries, so Bantam Street never finished loading.
-DC_HOOK_ENTRY(nearest_spot) {
-    const std::uint32_t boot = m.read32(0x8C2E89B4u + 4u * 6u);  // the boot task: +0x7C is the stage
-    if (!boot || m.read32(boot + 0x7Cu) != 4) return false;
-    c.r[0] = 0;
-    return true;
-}
-
 // The title's character (GAME-INTERNALS "Title sequence"). The game shuffles its ten characters at
 // the first title and takes the next one at each later title, but its random numbers start the same
 // at every power-on, so the first was always Combo. For the shuffle only they start from the
@@ -1084,7 +1231,728 @@ DC_HOOK_EXIT(title_character) {
     if (boot) std::printf("title: character %u\n", m.read32(boot + 0x78u));
 }
 
+// ---- City Explore (GAME-INTERNALS "Explore modes") ------------------------------------------------
+// The garage's Internet slot opens a list instead of the browser message. A chosen area is started
+// as the game starts a mission; then the player stands still, unseen, under a flying camera.
+constexpr std::uint32_t kBootTask = 6u, kGarageTask = 0x222u, kPlayerTask = 0x6Au;
+constexpr std::uint32_t kPauseMapTask = 0x1Eu, kPauseTask = 0x20u, kTimerTask = 0x21u, kPlayerModelTask = 0x127u;
+constexpr std::uint32_t kRadioTask = 0x56u;  // the police radio's text
+constexpr std::uint32_t kSceneTask = 0x956u, kFadeTask = 0x217u;
+constexpr std::uint32_t kStick = 0x8C2E612Cu;     // angle (65536 a turn), +4 how far (float, 0-1)
+
+// The places on offer, all open from the start (owner, 2026-12-27). Each is the stage of the game's own Jet
+// Tech mode there: the whole city in one, without rivals, police or story.
+struct ExploreArea {
+    std::uint32_t stage, mission;  // boot task +7Ch, +80h
+    const char *id, *name;
+};
+// Jet Tech, but Grind City's two have no cars and no people there: section 1, which opens the same way, has.
+constexpr ExploreArea kAreas[] = {
+    {0, 8, "shibuya", "Shibuya-cho"},
+    {2, 8, "benten", "Benten-cho"},
+    {1, 8, "kogane", "Kogane-cho"},
+    {4, 1, "bantam", "Grind City, Bantam Street"},
+    {5, 1, "square", "Grind City, Grind Square"},
+    {3, 2, "final", "Final zone"},
+};
+
+struct Explore {
+    bool menu = false;  // the list of cities is open
+    bool active = false;   // the running stage is being explored
+    bool placed = false;   // the camera has its starting place
+    int settle = 0;        // steps of the player before that: the follow camera finds its place
+    std::optional<ExploreArea> chosen;  // to be started when the game opens the slot again
+    enum class Go { No, Record, Files, Leave } go = Go::No;
+    std::uint32_t stage = 0, mission = 0;
+    float pos[3]{}, yaw = 0.0f, pitch = 0.0f, speed = 0.0f;
+};
+static Explore g_explore;
+namespace { bool exploring() { return g_explore.active; } }
+static void own_zones(dream::Memory& m);
+static void split_lists(dream::Memory& m, bool city);
+// Where the camera starts: the good places of the story missions (after their opening scenes). Jet Tech's own
+// are poorer: Kogane's is in the sewer.
+struct ExploreStart {
+    std::uint32_t stage, mission;
+    float x, y, z, yaw;
+};
+constexpr ExploreStart kStarts[] = {{0, 8, 1527.2f, 54.3f, 1544.9f, -0.50f},
+                                    {1, 8, 3.1f, 18.0f, -204.6f, -0.11f},
+                                    {2, 8, 1134.9f, 35.3f, -988.8f, 1.57f},
+                                    {4, 1, 101.3f, 140.9f, -923.5f, -0.74f},
+                                    {5, 1, -72.8f, 17.9f, 245.9f, 0.98f},
+                                    {3, 2, 0.0f, 26.7f, 140.5f, 3.14f}};
+
+constexpr std::uint32_t kMissionRecord = 0x8C17F8E0u;  // points to the stage's "JMDc" record
+constexpr std::uint32_t kNoCollision = 0x8C2E619Cu;  // a word per owner: nonzero = gone; cleared each step
+static std::uint32_t task(dream::Memory& m, std::uint32_t id) { return m.read32(kTasks + 4u * id); }
+
+static void explore_menu() {
+    dreamcomp::frontend::ListPage page;
+    page.heading = "CITY EXPLORE";
+    for (const ExploreArea& a : kAreas)
+        page.rows.push_back({a.id, a.name, "Fly",
+                             "Left stick: fly. Right stick: look. R / L: up / down.<br/>Hold A: "
+                             "faster. Start: the map, to go back to the garage.",
+                             true});
+    g_explore.menu = true;
+    dreamcomp::frontend::show_list(std::move(page));
+}
+
+// The game's own way from the map to a stage, without the map and the briefing: the mission's record
+// loads (task 8), then the stage's files (task 9); then the garage goes. The two are started in the
+// game's step (explore_slot), so the garage is asked to open the slot again for each.
+// The line under the garage's Internet sign, in the game's four languages (its own letters are Latin-1).
+// The garage's texts are loaded each time it opens: *0x8C800348 is their record, the pointers from +0x10.
+static void explore_caption(dream::Memory& m) {
+    static constexpr const char* kTexts[][2] = {
+        {"CONNECT TO THE INTERNET", "EXPLORE TOKYO-TO"},
+        {"MIT DEM INTERNET VERBINDEN ", "TOKYO-TO ERKUNDEN"},
+        {"SE CONNECTER \xC0 INTERNET", "EXPLORER TOKYO-TO"},
+        {"CONECTARSE A INTERNET", "EXPLORAR TOKYO-TO"}};
+    if (!task(m, kGarageTask)) return;
+    const auto in_ram = [](std::uint32_t a) { return a >= 0x8C010000u && a < 0x8D000000u - 64u; };
+    const std::uint32_t record = m.read32(0x8C800348u);
+    if (!in_ram(record) || record % 4u) return;
+    const std::uint32_t at = m.read32(record + 0x10u);
+    if (!in_ram(at)) return;
+    for (const auto& t : kTexts) {
+        const std::uint32_t n = static_cast<std::uint32_t>(std::strlen(t[0]));
+        std::uint32_t i = 0;
+        while (i <= n && m.read8(at + i) == static_cast<std::uint8_t>(t[0][i])) ++i;
+        if (i <= n) continue;
+        for (i = 0; i <= n; ++i)  // shorter than the original, zeros after it
+            m.write8(at + i, i < std::strlen(t[1]) ? static_cast<std::uint8_t>(t[1][i]) : std::uint8_t{0});
+        return;
+    }
+}
+
+static void open_slot(dream::Memory& m) {
+    if (const std::uint32_t garage = task(m, kGarageTask)) {
+        m.write32(garage + 0x6Cu, 1);
+        m.write32(garage + 0x70u, 7);
+    }
+}
+
+static void explore_start(dream::sh4::Ctx& c, dream::Memory& m) {
+    using Go = Explore::Go;
+    const std::uint32_t boot = task(m, kBootTask);
+    if (!boot || !g_explore.chosen) return;
+    const ExploreArea a = *g_explore.chosen;
+    if (g_explore.go == Go::No) {
+        m.write32(boot + 0x7Cu, a.stage);
+        m.write32(boot + 0x80u, a.mission);
+        m.write32(boot + 0x84u, 0);
+        c.r[4] = a.mission;
+        dream::gen::fn_0c0ef47c(c, m);
+        g_explore.go = Go::Record;
+        std::printf("explore: stage %u mission %u\n", a.stage, a.mission);
+    } else if (g_explore.go == Go::Files) {
+        dream::gen::fn_0c0f0108(c, m);
+        g_explore = {};
+        g_explore.active = true;
+        g_explore.stage = a.stage;
+        g_explore.mission = a.mission;
+        g_explore.go = Go::Leave;
+    }
+}
+
+// Every vblank: the answer from the list, and the stage's HUD and clock while exploring.
+static void explore_vblank(dream::System& sys) {
+    dream::Memory& m = sys.memory;
+    explore_caption(m);
+    const std::uint32_t boot = task(m, kBootTask);
+    static const bool log = std::getenv("JSR_TASK_LOG") != nullptr;
+    static std::uint32_t last = 0;
+    if (log && boot && m.read32(boot + 0xA8u) != last) {
+        last = m.read32(boot + 0xA8u);
+        std::printf("boot %llu: step %08x screen %x stage %u mission %u flag %u next %u\n",
+                    static_cast<unsigned long long>(g_cam.vblank), last, m.read32(boot + 0x74u),
+                    m.read32(boot + 0x7Cu), m.read32(boot + 0x80u), m.read32(boot + 0x84u),
+                    m.read32(boot + 0xACu));
+    }
+    if (g_explore.go == Explore::Go::Record && !task(m, 8)) {
+        g_explore.go = Explore::Go::Files;
+        open_slot(m);
+    } else if (g_explore.go == Explore::Go::Leave) {
+        g_explore.go = Explore::Go::No;
+        if (const std::uint32_t garage = task(m, kGarageTask))
+            m.write32(garage + 0x70u, 12);  // the next screen: none, a stage is chosen
+    }
+    std::string id;
+    if (g_explore.menu && dreamcomp::frontend::list_answer(id)) {
+        g_explore.menu = false;
+        const ExploreArea* pick = nullptr;
+        for (const ExploreArea& a : kAreas)
+            if (id == a.id) pick = &a;
+        if (pick) {
+            g_explore.chosen = *pick;
+            open_slot(m);
+        } else if (const std::uint32_t garage = task(m, kGarageTask))
+            m.write32(garage + 0x70u, 1);  // back to the garage
+    }
+    split_lists(m, g_explore.active && task(m, kPlayerTask));
+    static const char* disc = std::getenv("JSR_DISC_SPEED");  // tests
+    dream::hle::Bios::disc_speed = g_explore.active ? (disc ? std::max(1, std::atoi(disc)) : 8) : 1;
+    dream::pvr::Core::render_words_charged = g_explore.active ? 0x40000u : ~0ull;
+    if (!g_explore.active) return;
+    if (g_explore.placed && task(m, kGarageTask)) {
+        own_zones(m);
+        m.write32(kNoCollision + 4u, 0u);
+        g_explore.active = false;
+        std::printf("explore: back in the garage\n");
+        return;
+    }
+    // The mission's opening scene: ended as A ends one that may be skipped (0x8C04F780).
+    static const bool keep_scene = std::getenv("JSR_KEEP_SCENE") != nullptr;  // tests
+    if (const std::uint32_t scene = keep_scene ? 0 : task(m, kSceneTask)) {
+        const std::uint32_t state = m.read32(scene + 0x6Cu), fade = task(m, kFadeTask);
+        if ((state == 17 || state == 18) && m.read32(scene + 0x9Cu) > 1 && !(fade && m.read8(fade + 0x7Cu))) {
+            m.write32(scene + 0x6Cu, 19);
+            m.write32(scene + 0x8Cu, m.read32(m.read32(0x8C1837E8u) + 8u));
+            std::printf("explore: scene skipped at %llu\n", static_cast<unsigned long long>(g_cam.vblank));
+        }
+    }
+    if (!task(m, kPlayerTask)) return;
+    if (const std::uint32_t t = task(m, kTimerTask)) m.write32(t + 0x74u, 29970);
+    // "Back to the garage" on the pause map is offered only with an episode number, +0Ch of the mission's record.
+    // Grind Square and the final stage have 0; 20h is what Jet Tech has in the three cities (1 to 20 are chapters).
+    if (const std::uint32_t record = m.read32(kMissionRecord); record >= 0x8C010000u && record < 0x8D000000u)
+        if (m.read32(record + 0x0Cu) == 0) m.write32(record + 0x0Cu, 0x20u);
+    // What a mission shows and a visit does not: no draw routine, nothing drawn.
+    static const std::vector<std::uint32_t> hidden = [] {
+        std::vector<std::uint32_t> v{kPlayerTask, kPlayerModelTask, kPauseTask, kTimerTask, kRadioTask,
+                                     0x55u};  // a HUD piece the pause task makes
+        for (const char* s = std::getenv("JSR_NODRAW"); s && *s;) {  // more task ids (tests)
+            char* end = nullptr;
+            v.push_back(static_cast<std::uint32_t>(std::strtoul(s, &end, 16)));
+            s = end && *end == ',' ? end + 1 : nullptr;
+        }
+        return v;
+    }();
+    for (const std::uint32_t t : hidden)
+        if (const std::uint32_t at = task(m, t)) m.write32(at + 0x14u, 0);
+    // A rival crew, in the missions against one: on the player's own step, with an arrow above each.
+    for (std::uint32_t t = kPlayerTask + 1u; t < kPlayerTask + 4u; ++t)
+        if (const std::uint32_t at = task(m, t); at && m.read32(at + 8u) == m.read32(task(m, kPlayerTask) + 8u))
+            m.write32(at + 0x14u, 0);
+}
+
+DC_HOOK_ENTRY(explore_slot) {
+    if (g_explore.chosen) {
+        explore_start(c, m);
+        return true;
+    }
+    if (const char* s = std::getenv("JSR_EXPLORE")) {  // "stage,mission": straight there; more after a ; (tests)
+        static int visit = 0;
+        for (int i = visit++; i > 0 && std::strchr(s, ';'); --i) s = std::strchr(s, ';') + 1;
+        ExploreArea a{};
+        if (std::sscanf(s, "%u,%u", &a.stage, &a.mission) == 2) {
+            g_explore.chosen = a;
+            explore_start(c, m);
+        }
+        return true;
+    }
+    explore_menu();
+    return true;
+}
+
+
+// Tasks a visit has no use for, ended as the game ends them: the police radio, the vibration, the blue
+// tint of Grind City's opening scene (which the scene itself would end), the sign at an exit (0x5A), and
+// everyone who hunts the player.
+static void end_unwanted(dream::sh4::Ctx& c, dream::Memory& m) {
+    static const std::vector<std::uint32_t> ids = [] {
+        std::vector<std::uint32_t> v{kRadioTask, 0x9FBu, 0xA02u, 0x5Au};
+        for (const char* s = std::getenv("JSR_END"); s && *s;) {  // more task ids (tests)
+            char* end = nullptr;
+            v.push_back(static_cast<std::uint32_t>(std::strtoul(s, &end, 16)));
+            s = end && *end == ',' ? end + 1 : nullptr;
+        }
+        return v;
+    }();
+    // By the address of their step: what sends the police and the other hostiles, and they themselves.
+    static const std::vector<std::uint32_t> steps = [] {
+        std::vector<std::uint32_t> v{0x8C0703F8u, 0x8C070B48u, 0x8C071204u, 0x8C072A80u, 0x8C07330Cu, 0x8C07416Cu,
+                                     0x8C0775DCu, 0x8C07FBB0u, 0x8C0834F0u, 0x8C085B98u, 0x8C0893E8u, 0x8C0921F4u,
+                                     0x8C092E28u, 0x8C093250u, 0x8C09C140u, 0x8C0AD430u, 0x8C0E0340u};
+        for (const char* s = std::getenv("JSR_ENDSTEP"); s && *s;) {  // more of them (tests)
+            char* end = nullptr;
+            v.push_back(static_cast<std::uint32_t>(std::strtoul(s, &end, 16)));
+            s = end && *end == ',' ? end + 1 : nullptr;
+        }
+        for (const char* s = std::getenv("JSR_KEEPSTEP"); s && *s;) {  // fewer (tests)
+            char* end = nullptr;
+            std::erase(v, static_cast<std::uint32_t>(std::strtoul(s, &end, 16)));
+            s = end && *end == ',' ? end + 1 : nullptr;
+        }
+        return v;
+    }();
+    const dream::sh4::Ctx saved = c;
+    const auto end = [&](std::uint32_t t) {
+        c.r[4] = t;
+        dream::gen::fn_0c0b3d9c(c, m);
+    };
+    for (const std::uint32_t id : ids)
+        if (const std::uint32_t t = task(m, id)) end(t);
+    for (std::uint32_t id = 0x29Bu; id < 0x380u; ++id)  // the ids missions hand out
+        if (const std::uint32_t t = task(m, id))
+            if (std::find(steps.begin(), steps.end(), m.read32(t + 8u)) != steps.end()) end(t);
+    for (std::uint32_t id = 0x79Eu; id < 0x870u; ++id)  // what floats to be picked up: spray cans, common and special, souls
+        if (const std::uint32_t t = task(m, id))
+            if (const std::uint32_t step = m.read32(t + 8u); step == 0x8C04DEFCu || step == 0x8C0DC0F4u || step == 0x8C0DBCC4u) end(t);
+    const auto cycles = c.cycles;
+    c = saved;
+    c.cycles = cycles;
+}
+
+// The game draws the zone the player is in and the zones on that zone's list, a near and a far model of
+// most things, and three rings beyond which things are left out. Exploring: every zone, the near model,
+// the rings as wide as fits. JSR_PLAIN_VIEW: 1 own zones, 2 own models, 4 own rings (tests).
+constexpr std::uint32_t kZone = 0x8C2E4694u, kZoneCount = 0x8C2E468Cu, kZoneLists = 0x8C2E4698u;
+constexpr std::uint32_t kAllZones = 0x8C00F800u;  // the list with every zone: memory nothing uses
+static struct { std::uint32_t at = 0, was = 0; } g_zone_list;  // the entry changed while drawing
+
+static bool g_city_split = false;  // the drawing lists have room for it (split_lists)
+static std::uint32_t g_more_zones = 0;  // beyond the zone's own list: as many as fit
+static bool far_view(int part) {
+    static const int plain = std::getenv("JSR_PLAIN_VIEW") ? std::atoi(std::getenv("JSR_PLAIN_VIEW")) : 0;
+    return g_explore.active && g_city_split && !(plain & part);
+}
+static void all_zones(dream::Memory& m) {
+    // Grind City (4, 5): its lists have nearly all already, and the rest does not go with them.
+    if (!far_view(1) || g_explore.stage >= 4 || g_zone_list.at || !task(m, kPlayerTask)) return;
+    const std::uint32_t lists = m.read32(kZoneLists), zone = m.read32(kZone), count = m.read32(kZoneCount);
+    if (lists < 0x8C010000u || lists >= 0x8D000000u || zone >= count || count > 200u) return;
+    std::vector<bool> on(count);
+    on[zone] = true;
+    std::uint32_t n = 0;
+    const auto add = [&](std::uint32_t z) {
+        if (z >= count || on[z]) return;
+        on[z] = true;
+        m.write32(kAllZones + 4u * n++, z);
+    };
+    std::uint32_t own = m.read32(lists + 8u * zone + 4u);
+    if (own >= 0x8C010000u && own < 0x8D000000u)
+        for (; n < count && m.read32(own) < count; own += 4) add(m.read32(own));
+    const std::uint32_t most = n + g_more_zones;
+    for (std::uint32_t z = 0; z < count && n < most; ++z) add(z);
+    for (std::uint32_t i = n; i <= count; ++i) m.write32(kAllZones + 4u * i, ~0u);
+    g_zone_list = {lists + 8u * zone + 4u, m.read32(lists + 8u * zone + 4u)};
+    m.write32(g_zone_list.at, kAllZones);
+}
+// The game builds each picture in five lists of fixed size: solid, solid shadow, see-through (not kept in
+// memory), see-through shadow, cut-out. One that is full means an empty picture. A whole city fits in the
+// 2.2 MB, but not in the game's shares, and each city needs others: while exploring the shares follow what
+// the last pictures used, and the rings come closer only when all of it runs short. Every word that holds
+// a list's address was found in two memory pictures, of stages 0 and 4.
+constexpr std::uint32_t kLists = 0xAC5E6B40u, kListBytes = 0x219000u;
+struct ListSplit {
+    std::uint32_t at[4], size[4];  // solid, shadow, see-through shadow, cut-out
+};
+constexpr ListSplit kGameSplit{{kLists, 0xAC6DAE00u, 0xAC76D600u, 0xAC7CF0A0u},
+                               {0xF4280u, 0x927C0u, 0x61A80u, 0x30D40u}};
+constexpr std::uint32_t kListNow[4] = {0x8C32F7A4u, 0x8C32F7A8u, 0x8C32F7B0u, 0x8C32F7B4u};
+static ListSplit g_split = kGameSplit;  // as it is now
+static std::uint32_t g_list_used[4];    // most in a picture since the last look
+constexpr float kNearRing = 1200.0f, kFarRing = 20000.0f;
+static float g_ring = kNearRing;
+static std::uint64_t g_scenery_drawn = 0;  // vblank
+static bool g_braked = false;  // a list was nearly full
+constexpr std::uint32_t kModelRoom[4] = {0x10000u, 0xC000u, 0xC000u, 0x8000u};  // one model adds at most 91C0h, 6AC0h, 6AC0h, 4D00h (seen)
+static unsigned g_left_out = 0;  // models, since the last look
+static void set_rings(dream::Memory& m, float r) {
+    for (const std::uint32_t ring : {0x8C2E45D0u, 0x8C2E45BCu, 0x8C2E45A8u}) dreamcomp::write_f32(m, ring, r * r);
+}
+
+// While a picture is built (draw_pop): how far each list has come.
+static void watch_lists(dream::Memory& m) {
+    if (!g_city_split) return;
+    for (int l = 0; l < 4; ++l) {
+        const std::uint32_t used = m.read32(kListNow[l]) - g_split.at[l];
+        if (used >= 0x400000u) continue;
+        g_list_used[l] = std::max(g_list_used[l], used);
+        if (used < g_split.size[l] / 10u * 9u || g_braked) continue;
+        g_braked = true;  // nothing far for the rest of this picture: no more zones, no rings
+        if (g_zone_list.at)
+            for (std::uint32_t i = 0; i < 200u; ++i) m.write32(kAllZones + 4u * i, ~0u);
+        set_rings(m, 100.0f);
+    }
+}
+
+// At a vblank with no picture begun (each list then stands 20h past its start).
+static void set_split(dream::Memory& m, const ListSplit& to) {
+    static constexpr std::uint32_t kStart[4][8] = {
+        {0x8C303EDCu, 0x8C303F5Cu, 0x8C32F47Cu, 0x8C32F480u, 0x8C32F484u, 0x8C32F488u, 0x8C32F77Cu, 0x8C32F7B8u},
+        {0x8C303EFCu, 0x8C303F7Cu, 0x8C32F48Cu, 0x8C32F490u, 0x8C32F494u, 0x8C32F498u, 0x8C32F780u, 0x8C32F7BCu},
+        {0x8C303F1Cu, 0x8C303F9Cu, 0x8C32F4ACu, 0x8C32F4B0u, 0x8C32F4B4u, 0x8C32F4B8u, 0x8C32F788u, 0x8C32F7C4u},
+        {0x8C303F3Cu, 0x8C303FBCu, 0x8C32F4BCu, 0x8C32F4C0u, 0x8C32F4C4u, 0x8C32F4C8u, 0x8C32F78Cu, 0x8C32F7C8u}};
+    constexpr std::uint32_t kAlsoNow[4] = {0x8C32FA04u, 0x8C32FA08u, 0x8C32FA10u, 0x8C32FA14u};
+    constexpr std::uint32_t kSizes[4] = {0x8C32F5C0u, 0x8C32F5C4u, 0x8C32F5CCu, 0x8C32F5D0u};
+    // A list goes with its contents and its end: the game may send its last picture once more (paused, a
+    // skipped scene), and a list without its end stops the drawing library for ten vblanks a picture.
+    static constexpr std::uint32_t kEnds = 0x8C330758u;  // of the last picture, five in the order sent
+    const std::uint32_t sent = m.read32(0x8C32F468u);
+    if (sent != 0u && sent != 0x1Fu) return;  // under way
+    static std::vector<std::uint32_t> data[4];
+    std::uint32_t end_at[4] = {};
+    for (int l = 0; l < 4; ++l) {
+        const std::uint32_t at = g_split.at[l];
+        if (m.read32(kListNow[l]) != at + 0x20u || m.read32(kAlsoNow[l]) != at + 0x20u) return;
+        for (const std::uint32_t a : kStart[l])
+            if (a && m.read32(a) != at) return;
+        std::uint32_t bytes = 0x20u;
+        for (std::uint32_t e = kEnds; e < kEnds + 20u; e += 4u)
+            if (const std::uint32_t v = m.read32(e); v > at && v <= at + g_split.size[l] + 0x40u) {
+                end_at[l] = e;
+                bytes = std::max(bytes, v - at);
+            }
+        if (bytes > to.size[l]) return;
+        data[l].resize(bytes / 4u);
+        for (std::uint32_t w = 0; w < bytes / 4u; ++w) data[l][w] = m.read32(at + 4u * w);
+    }
+    for (int l = 0; l < 4; ++l) {
+        for (std::uint32_t w = 0; w < data[l].size(); ++w) m.write32(to.at[l] + 4u * w, data[l][w]);
+        if (end_at[l]) m.write32(end_at[l], m.read32(end_at[l]) - g_split.at[l] + to.at[l]);
+        for (const std::uint32_t a : kStart[l])
+            if (a) m.write32(a, to.at[l]);
+        m.write32(kListNow[l], to.at[l] + 0x20u);
+        m.write32(kAlsoNow[l], to.at[l] + 0x20u);
+        m.write32(kSizes[l], to.size[l]);
+    }
+    g_split = to;
+}
+
+static void split_lists(dream::Memory& m, bool city) {
+    // Paused, and for some pictures after, the game sends the last picture's lists again: they stay put until
+    // the scenery has been drawn anew.
+    if (task(m, kPauseMapTask)) g_scenery_drawn = 0;
+    if (city ? g_cam.vblank > g_scenery_drawn + 4u : task(m, kPauseMapTask) != 0u) return;
+    if (!city) {
+        if (g_city_split) set_split(m, kGameSplit);
+        if (g_split.at[1] == kGameSplit.at[1]) g_city_split = false;
+        return;
+    }
+    static std::uint64_t next = 0;
+    if (g_city_split && g_cam.vblank < next) return;
+    next = g_cam.vblank + 4;
+    if (!g_city_split) {
+        g_ring = kNearRing;
+        g_more_zones = 200;
+        for (int l = 0; l < 4; ++l) g_list_used[l] = l == 0 ? 0x80000u : 0x8000u;  // a guess to start with
+    }
+    const std::uint32_t all = g_list_used[0] + g_list_used[1] + g_list_used[2] + g_list_used[3];
+    if (all < 0x1000u) return;  // nothing drawn: no news
+    constexpr std::uint32_t kPart = kListBytes / 100u * 3u / 2u;  // of what a picture can take in time
+    // What is far comes and goes a little at a time: all at once, buildings blinked (owner, 2026-12-27).
+    if (g_braked || all > kPart * 85u) g_ring = std::max(kNearRing, g_ring * 0.95f);
+    else if (all < kPart * 65u) g_ring = std::min(kFarRing, g_ring * 1.05f);
+    g_braked = false;
+    // In memory that the console never had: nothing to share out, and a turn of the camera always fits.
+    constexpr ListSplit to{{0xAD000000u, 0xAD400000u, 0xAD800000u, 0xADC00000u},
+                           {0x3F0000u, 0x3F0000u, 0x3F0000u, 0x3F0000u}};
+    dream::mem::DcMemory::extra_ram = dream::mem::DcMemory::kRamSize;
+    for (int l = 0; l < 4; ++l)
+        if (g_city_split && g_list_used[l] > g_split.size[l])
+            std::printf("explore: list %d over, %x of %x\n", l, g_list_used[l], g_split.size[l]);
+    if (g_left_out) std::printf("explore: %u models left out at %llu\n", std::exchange(g_left_out, 0u), static_cast<unsigned long long>(g_cam.vblank));
+    static const bool log = std::getenv("JSR_CAMERA_LOG") != nullptr;
+    if (log)
+        std::printf("lists %llu: used %x %x %x %x, %u %%, ring %.0f, %u more zones\n", static_cast<unsigned long long>(g_cam.vblank),
+                    g_list_used[0], g_list_used[1], g_list_used[2], g_list_used[3], all / kPart, g_ring, g_more_zones);
+    if (g_split.at[1] != to.at[1]) set_split(m, to);
+    g_city_split = true;
+    std::fill(std::begin(g_list_used), std::end(g_list_used), 0u);
+}
+static void own_zones(dream::Memory& m) {
+    if (g_zone_list.at) m.write32(g_zone_list.at, g_zone_list.was);
+    g_zone_list = {};
+}
+// Loading and dropping what belongs to a zone goes by the game's own lists.
+DC_HOOK_ENTRY(zone_tests) {
+    own_zones(m);
+    if (far_view(4)) set_rings(m, g_ring);
+    return false;
+}
+// Squared distance from the camera, for choosing a model; the exceptions use it to start something nearby.
+DC_HOOK_ENTRY(model_distance) {
+    if (!far_view(2)) return false;
+    const std::uint32_t from = c.pr & 0xFFFFFFu;
+    for (const auto& [lo, hi] : {std::pair{0x02FE68u, 0x02FFDCu}, std::pair{0x03A30Cu, 0x03A4E4u},
+                                 std::pair{0x08E2FCu, 0x08E388u}, std::pair{0x0E6E4Cu, 0x0E6FB4u},
+                                 std::pair{0x0FCF90u, 0x0FD01Cu},
+                                 std::pair{0x06B950u, 0x06B952u}  /* hides a car that is too near */})
+        if (from >= lo && from < hi) return false;
+    c.fr[0] = 0.0f;
+    return true;
+}
+// The arrow above a graffiti spot, red or green: only this one of the calls to the function that draws it.
+// (Making the spot think that the game stands still hides it too, but the vblank interrupt reads that word:
+// a press of Start was lost now and then.)
+DC_HOOK_ENTRY(arrow_draw) {
+    if (dream::ExtraPass::get().running()) c.fr[4] += g_halfway.walk(g_draw_task);  // animation frame of a pedestrian
+    return g_explore.active && (c.pr & 0xFFFFFFu) == 0x03EC34u;
+}
+// Ends the stage by state 11, for an exit gate or an exit in the stage's own script.
+DC_HOOK_ENTRY(leave_stage) {
+    if (!g_explore.active || c.r[4] != 11) return false;
+    std::printf("explore: an exit, not taken\n");
+    return true;
+}
+DC_HOOK_ENTRY(rumble) {
+    if (!g_explore.active) return false;
+    c.r[0] = 0;
+    return true;
+}
+// "Is there a vibration pack in socket r4?" The game always means socket 2 (A2 = 2). With a second memory
+// card there, the socket holds both, but only the card says so (dreamcomp CardWithPack).
+DC_HOOK_ENTRY(pack_there) {
+    if (c.r[4] != 2 || !dream::maple::CardWithPack::plugged) return false;
+    c.r[0] = 1;
+    return true;
+}
+DC_HOOK_ENTRY(voice_message) {
+    if (!g_explore.active) return false;
+    std::printf("explore: voice %d from %08x at %llu\n", static_cast<int>(c.r[4]), c.pr,
+                static_cast<unsigned long long>(g_cam.vblank));
+    return c.r[4] != ~0u;  // -1 stops one
+}
+
+// A city's textures come in districts, a slot each, and what belongs to one that is not loaded is not drawn.
+// The game keeps those near the player. Exploring: as many as video memory holds, the nearest to the camera,
+// the others dropped first. Slot states: 0 none, 1 on its way, 2 there.
+static bool g_dropping = false;         // ours, not a gate's
+constexpr std::uint32_t kCitySlots[3] = {0b1110, 0b0110, 0b0011};  // all of each city (Kogane's 0 and 3 repeat 1)
+
+// All districts of Shibuya or Benten need more video memory than the console has: some textures were left
+// out, black buildings. While exploring, textures go into 8 MB more behind it, which the console never had.
+// The game's own heap is not touched. Place -> size, both in bytes.
+static std::map<std::uint32_t, std::uint32_t> g_extra;
+DC_HOOK_ENTRY(texture_room) {
+    using dream::mem::DcMemory;
+    if (!g_explore.active) return false;
+    const std::uint32_t size = (c.r[4] + 31u) & ~31u;
+    std::uint32_t at = DcMemory::kVramSize;
+    for (const auto& [place, bytes] : g_extra) {
+        if (place - at >= size) break;
+        at = place + bytes;
+    }
+    if (!size || size > DcMemory::kVramRoom - at) return false;  // full: the game's own
+    g_extra[at] = size;
+    DcMemory::extra_vram = DcMemory::kVramSize;
+    m.write32(c.r[5] + 28u, at);
+    c.r[0] = 0;
+    return true;
+}
+DC_HOOK_ENTRY(texture_free) {
+    const auto it = g_extra.find(m.read32(c.r[4] + 28u));
+    if (it == g_extra.end()) return false;
+    g_extra.erase(it);
+    c.r[0] = 0;
+    return true;
+}
+static void load_districts(dream::sh4::Ctx& c, dream::Memory& m) {
+    constexpr std::uint32_t kStates = 0x8C2C6B40u, kLoader = 0x8C1B4F18u;
+    static const bool off = std::getenv("JSR_OWN_DISTRICTS") != nullptr;  // tests
+    static const char* only = std::getenv("JSR_DISTRICT");                // tests: these slots, a bit each
+    if (off || g_explore.stage > 2u || m.read32(0x8C2C6B20u) != 1u || task(m, m.read32(kLoader)) || task(m, 7)) return;
+    const std::uint32_t want = only ? std::strtoul(only, nullptr, 0) : kCitySlots[g_explore.stage];
+    if (!want) return;
+    for (const bool drop : {true, false})
+        for (std::uint32_t slot = 0; slot < 6u; ++slot) {
+            const bool has = m.read32(kStates + 4u * slot) != 0u;
+            if (has != drop || (want >> slot & 1u) != (drop ? 0u : 1u)) continue;
+            const dream::sh4::Ctx saved = c;
+            if (drop) {
+                c.r[4] = slot;
+                g_dropping = true;
+                dream::gen::fn_0c05e0cc(c, m);
+                g_dropping = false;
+            } else {
+                c.r[4] = task(m, 0x19u);
+                c.r[5] = slot;
+                dream::gen::fn_0c05e004(c, m);
+            }
+            const auto cycles = c.cycles;
+            c = saved;
+            c.cycles = cycles;
+            std::printf("explore: district %u %s at %llu\n", slot, drop ? "dropped" : "loaded",
+                        static_cast<unsigned long long>(g_cam.vblank));
+            return;
+        }
+}
+
+// The game drops a district's textures as the player goes through certain gates (its step functions there).
+DC_HOOK_ENTRY(drop_district) {
+    const std::uint32_t from = c.pr & 0xFFFFFFu;
+    return g_explore.active && g_explore.placed && !g_dropping &&
+           ((from >= 0x05DBD4u && from < 0x05DE70u) || (from >= 0x09630Cu && from < 0x096358u));
+}
+// Jet Tech begins with the map, until a button is pressed: pressed for the visitor.
+static std::uint32_t g_map_pad = 0;
+DC_HOOK_ENTRY(opening_map) {
+    if (!g_explore.active || g_explore.placed || task(m, kPauseTask)) return false;
+    g_map_pad = m.read32(kPadNew);
+    m.write32(kPadNew, g_map_pad | 8u);
+    m.write32(c.r[4] + 0x14u, 0);           // not drawn
+    m.write32(c.r[4] + 0x88u, 60);          // its wait before it takes a button
+    return false;
+}
+DC_HOOK_EXIT(opening_map) {
+    if (g_explore.active && !g_explore.placed && !task(m, kPauseTask)) m.write32(kPadNew, g_map_pad);
+}
+
+// Traffic, people, sky and scenery go by the zone the player is in. The game looks it up in the stage's
+// volumes (0x8C0DD7F8) from a place that the player's step hands over: here the camera's. Above the roofs
+// there are no volumes; then the nearest one is taken, height counting half.
+static void follow_zone(dream::Memory& m, const float pos[3]) {
+    constexpr std::uint32_t kPlace = 0x8C2E476Cu, kVolumes = 0x8C2E477Cu, kWanted = 0x8C2E4764u;  // zone, district + 1
+    static const bool off = std::getenv("JSR_OWN_GATES") != nullptr;  // tests
+    if (off) return;
+    m.write32(kPlace, 1u);
+    for (std::uint32_t i = 0; i < 3; ++i) dreamcomp::write_f32(m, kPlace + 4u + 4u * i, pos[i]);
+    const auto ram = [](std::uint32_t a) { return a >= 0x8C010000u && a < 0x8D000000u; };
+    const std::uint32_t table = m.read32(kVolumes);
+    if (!ram(table)) return;
+    const std::uint32_t first = m.read32(table), count = m.read32(table + 4u);
+    if (!ram(first) || count > 500u) return;
+    const std::uint32_t zone = m.read32(kWanted), district = m.read32(kWanted + 4u);
+    float best = 1e30f, now = 1e30f;
+    std::uint32_t at = 0;
+    for (std::uint32_t v = first; v < first + 56u * count; v += 56u) {
+        float d = 0.0f;
+        for (std::uint32_t i = 0; i < 3; ++i) {
+            const float lo = dreamcomp::read_f32(m, v + 4u * i), hi = dreamcomp::read_f32(m, v + 12u + 4u * i);
+            const float off_by = std::max({lo - pos[i], pos[i] - hi, 0.0f}) * (i == 1 ? 0.5f : 1.0f);
+            d += off_by * off_by;
+        }
+        if (d == 0.0f) return;  // near enough for the game's own exact test
+        if (m.read32(v + 40u) == district && m.read32(v + 44u) == zone) now = std::min(now, d);
+        if (d < best) best = d, at = v;
+    }
+    if (!at || best > now * 0.8f) return;  // not back and forth between two
+    m.write32(kWanted, m.read32(at + 44u));
+    m.write32(kWanted + 4u, m.read32(at + 40u));
+}
+
+// The player's step. Exploring: the camera flies instead, and the player goes with it unseen, so
+// that what the game does near the player happens near the camera.
+static std::uint32_t g_model_stack = 0;  // of the outermost model under way (time_model)
+DC_HOOK_ENTRY(player_step) {
+    if (g_model_stack) {  // a model that left without the exit hook
+        dream::System::cheap.end(c);
+        g_model_stack = 0;
+    }
+    if (!g_explore.active) return false;
+    if (c.r[4] != task(m, kPlayerTask)) return g_explore.placed;  // a rival, on the same step: stands still
+    Explore& e = g_explore;
+    if (task(m, kPauseTask)) end_unwanted(c, m);
+    if (e.placed) load_districts(c, m);
+    if (!e.placed) {
+        if (task(m, kPauseTask)) ++e.settle;
+        return false;
+    }
+    const std::uint32_t held = m.read32(kPadNew - 4u);
+    // By the time since the last picture, two vblanks as a rule: far outside the city the game is slower.
+    static std::uint64_t last_step = 0;
+    const float pace = std::clamp(static_cast<float>(g_cam.vblank - last_step) / 2.0f, 0.5f, 4.0f);
+    last_step = g_cam.vblank;
+    const float turn = 6.2831853f / 65536.0f, step = pace * 3.0f * 3.14159265f / 180.0f;
+    const auto look = dream::host::camera_stick();
+    e.yaw -= look.x * step * g_cam.sign_x;
+    e.pitch = std::clamp(e.pitch - look.y * step * g_cam.sign_y, -1.5f, 1.5f);
+    const float angle = static_cast<float>(m.read32(kStick) & 0xFFFFu) * turn;
+    const float far = std::clamp(dreamcomp::read_f32(m, kStick + 4u), 0.0f, 1.0f);
+    const float side = far * std::sin(angle), ahead = far * std::cos(angle);  // 0 is up, 4000h right
+    const float up = ((held & 0x10000u) ? 1.0f : 0.0f) - ((held & 0x20000u) ? 1.0f : 0.0f);
+    const float want = (held & kPadA) ? 30.0f : 9.0f;
+    e.speed += (want - e.speed) * 0.2f;
+    const float cp = std::cos(e.pitch);
+    const float f[3] = {std::sin(e.yaw) * cp, std::sin(e.pitch), std::cos(e.yaw) * cp};
+    e.pos[0] += (f[0] * ahead - std::cos(e.yaw) * side) * e.speed * pace;
+    e.pos[1] += (f[1] * ahead + up) * e.speed * pace;
+    e.pos[2] += (f[2] * ahead + std::sin(e.yaw) * side) * e.speed * pace;
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        dreamcomp::write_f32(m, c.r[4] + 0xB8u + 4u * i, e.pos[i]);
+        dreamcomp::write_f32(m, c.r[4] + 0xC4u + 4u * i, e.pos[i]);
+    }
+    static const char* hops = std::getenv("JSR_HOPS");
+    if (hops) {  // "x,y,z,yaw,pitch;...": there in turn, 240 vblanks each (tests)
+        static std::uint64_t next = 5200;
+        if (*hops && g_cam.vblank >= next) {
+            std::printf("hop %llu: zone was %u\n", static_cast<unsigned long long>(g_cam.vblank), m.read32(kZone));
+            std::sscanf(hops, "%f,%f,%f,%f,%f", &e.pos[0], &e.pos[1], &e.pos[2], &e.yaw, &e.pitch);
+            static const char* every = std::getenv("JSR_HOP_EVERY");
+            next += every ? std::atoi(every) : 240;
+            hops = std::strchr(hops, ';') ? std::strchr(hops, ';') + 1 : "";
+        }
+    }
+    // The player's own collision (owner 1) off: it tests all between the place of its last real step, the start,
+    // and here, more the farther the camera is.
+    m.write32(kNoCollision + 4u, 1u);
+    follow_zone(m, e.pos);
+    static const bool log = std::getenv("JSR_CAMERA_LOG") != nullptr;
+    if (log)
+        std::printf("fly %llu: %.1f %.1f %.1f yaw %.2f pitch %.2f stick %04x %.2f held %x zone %u\n",
+                    static_cast<unsigned long long>(g_cam.vblank), e.pos[0], e.pos[1], e.pos[2], e.yaw,
+                    e.pitch, m.read32(kStick) & 0xFFFFu, far, held, m.read32(kZone));
+    return true;
+}
+
+// 0x8C03E4B8 looks for the nearest of a stage's spots, with a count from a table for stages 0 to 3. In
+// stage 4 the console reads the word behind the table: a saved return address, 0x8C......, negative, so
+// it looks at nothing and answers 0. Here return addresses are saved as 0x0C......: a loop over 200
+// million entries, in the normal game too.
+DC_HOOK_ENTRY(nearest_spot) {
+    const std::uint32_t boot = task(m, kBootTask);
+    if (!boot || m.read32(boot + 0x7Cu) != 4) return false;
+    c.r[0] = 0;
+    return true;
+}
+
+// Grind City's blue tint (task 0xA02), a glass sheet over the whole picture. An object drawn before it can
+// leave the 3D library in cut-out mode (0x8C32FA00, bit 0x4000: 0x8C276F54 then swaps the see-through and
+// the cut-out list), and a sheet in the cut-out list is drawn solid: a plain blue picture.
+DC_HOOK_ENTRY(city_tint) {
+    m.write32(0x8C32FA00u, m.read32(0x8C32FA00u) & ~0x4000u);
+    return false;
+}
+
+// Every camera reaches the picture here (r4: where it is +0, direction +0Ch).
+DC_HOOK_ENTRY(camera_show) {
+    Explore& e = g_explore;
+    if (!e.active) return false;
+    float v[6];
+    if (!e.placed) {
+        if (e.settle < 20) return false;
+        for (std::uint32_t i = 0; i < 6; ++i) v[i] = dreamcomp::read_f32(m, c.r[4] + 4u * i);
+        if (!(v[3] * v[3] + v[4] * v[4] + v[5] * v[5] > 0.5f)) return false;
+        for (int i = 0; i < 3; ++i) e.pos[i] = v[i];
+        e.yaw = std::atan2(v[3], v[5]);
+        e.pitch = std::asin(std::clamp(v[4], -1.0f, 1.0f));
+        for (const ExploreStart& at : kStarts)
+            if (at.stage == e.stage && at.mission == e.mission) {
+                e.pos[0] = at.x;
+                e.pos[1] = at.y;
+                e.pos[2] = at.z;
+                e.yaw = at.yaw;
+            }
+        if (const char* at = std::getenv("JSR_FLY_AT"))  // "x,y,z,yaw,pitch": start there (tests)
+            std::sscanf(at, "%f,%f,%f,%f,%f", &e.pos[0], &e.pos[1], &e.pos[2], &e.yaw, &e.pitch);
+        e.placed = true;
+        g_ring = kNearRing;
+        g_more_zones = 200;
+    }
+    const float cp = std::cos(e.pitch);
+    const float w[6] = {e.pos[0], e.pos[1], e.pos[2], std::sin(e.yaw) * cp, std::sin(e.pitch),
+                        std::cos(e.yaw) * cp};
+    for (std::uint32_t i = 0; i < 6; ++i) dreamcomp::write_f32(m, c.r[4] + 4u * i, w[i]);
+    return false;
+}
+
 DC_HOOK_ENTRY(draw_push) {
+    if (const std::uint32_t at = c.pr & 0x1FFFFFFFu; at == 0x0C0B36C6u || at == 0x0C0B36FAu || at == 0x0C0B37ACu)
+        g_draw_task = c.r[11];
     if (dream::pvr::draw_tags().enabled) {
         const std::uint32_t from = c.pr & 0x1FFFFFFFu;
         const std::uint32_t pass =
@@ -1095,6 +1963,7 @@ DC_HOOK_ENTRY(draw_push) {
     return false;
 }
 DC_HOOK_ENTRY(draw_pop) {
+    watch_lists(m);
     if (dream::pvr::draw_tags().enabled) {
         const std::uint32_t from = c.pr & 0x1FFFFFFFu;
         if (from == 0x0C0B36E2u || from == 0x0C0B379Cu || from == 0x0C0B3832u)
@@ -1102,20 +1971,133 @@ DC_HOOK_ENTRY(draw_pop) {
     }
     return false;
 }
-bool draw_model(const dream::sh4::Ctx& c, dream::Memory& m, std::uint32_t stride, std::uint32_t at) {
+// A whole city takes the emulated processor longer than the two vblanks of a picture. While exploring a
+// model's drawing counts an eighth. By its stack: some models leave without the exit hook.
+static void time_model(dream::sh4::Ctx& c) {
+    if (g_model_stack > c.r[15]) return;  // inside another
+    dream::System::cheap.end(c);
+    g_model_stack = 0;
+    if (!g_explore.active) return;
+    g_model_stack = c.r[15];
+    dream::System::cheap.begin(c, 8);
+}
+static void timed_model(dream::sh4::Ctx& c) {
+    if (!g_model_stack || c.r[15] < g_model_stack) return;
+    dream::System::cheap.end(c);
+    g_model_stack = 0;
+}
+// No room for another model in one of the lists: it is left out of this picture. The game does not look: it would
+// write on, over the next list and, behind the last, over its own data (textures, then a crash). The shares
+// follow within four vblanks.
+static bool lists_full(dream::Memory& m) {
+    if (!g_city_split && !g_explore.active) return false;
+    for (int l = 0; l < 4; ++l) {
+        const std::uint32_t used = m.read32(kListNow[l]) - g_split.at[l];
+        if (used < 0x400000u && used + kModelRoom[l] > g_split.size[l]) return true;
+    }
+    return false;
+}
+bool draw_model(dream::sh4::Ctx& c, dream::Memory& m, std::uint32_t stride, std::uint32_t at) {
+    watch_lists(m);
+    if (lists_full(m)) {
+        ++g_left_out;
+        c.r[0] = 0;
+        return true;
+    }
+    time_model(c);
     g_outlines.before(m, c.r[4]);
     return tag_model(c, m, stride, at);
 }
 DC_HOOK_ENTRY(model_a) { return draw_model(c, m, 16, 0); }
-DC_HOOK_EXIT(model_a) { close_model(m, c.r[0] == 0); g_outlines.after(m); }
+DC_HOOK_EXIT(model_a) { close_model(m, c.r[0] == 0); g_outlines.after(m); timed_model(c); }
 DC_HOOK_ENTRY(model_b) { return draw_model(c, m, 32, 4); }
-DC_HOOK_EXIT(model_b) { close_model(m, c.r[0] == 0); g_outlines.after(m); }
+DC_HOOK_EXIT(model_b) { close_model(m, c.r[0] == 0); g_outlines.after(m); timed_model(c); }
 DC_HOOK_ENTRY(model_c) { return draw_model(c, m, 16, 0); }
-DC_HOOK_EXIT(model_c) { close_model(m, c.r[0] == 0); g_outlines.after(m); }
+DC_HOOK_EXIT(model_c) { close_model(m, c.r[0] == 0); g_outlines.after(m); timed_model(c); }
 DC_HOOK_ENTRY(model_d) { return draw_model(c, m, 32, 4); }
-DC_HOOK_EXIT(model_d) { close_model(m, c.r[0] == 0); g_outlines.after(m); }
+DC_HOOK_EXIT(model_d) { close_model(m, c.r[0] == 0); g_outlines.after(m); timed_model(c); }
+
+// Redrawn 60, phase 1 (docs/findings/redrawn-60-phase-0.md): JSR_REDRAW_TEST=1 runs the draw pass once more
+// before the game does, throws the result away and compares it with the game's own. 2: leaves RAM as the extra pass
+// made it, which the comparisons must notice. Phase 2: 3 shows that pass between the real pictures, with everything
+// moved half way back (halfway.h); 4 the same without moving anything, which must look like the real picture.
+// What these hooks keep outside the game's memory:
+struct DrawKeep {
+    std::uint32_t object = g_object, object_draw = g_object_draw, slot_end = g_slot_end, model = g_model,
+                  model_draw = g_model_draw, slot_size = g_slot_size, slot_place = g_slot_place;
+    std::bitset<kSlots> slots = g_slots;
+    WideAngle scenery = g_scenery_angle, seen = g_object_angle;
+    GrindBoost boost = g_boost;
+    Explore explore = g_explore;
+    decltype(g_zone_list) zone_list = g_zone_list;
+    std::array<std::uint32_t, 4> used = std::to_array(g_list_used);
+    float ring = g_ring;
+    std::uint64_t scenery_drawn = g_scenery_drawn;
+    bool braked = g_braked;
+    unsigned left_out = g_left_out;
+    std::uint32_t more_zones = g_more_zones, model_stack = g_model_stack;
+    void put_back() const {
+        g_object = object, g_object_draw = object_draw, g_slot_end = slot_end, g_model = model;
+        g_model_draw = model_draw, g_slot_size = slot_size, g_slot_place = slot_place, g_slots = slots;
+        g_scenery_angle = scenery, g_object_angle = seen, g_boost = boost, g_explore = explore;
+        g_zone_list = zone_list, g_ring = ring, g_scenery_drawn = scenery_drawn, g_braked = braked;
+        std::copy(used.begin(), used.end(), g_list_used);
+        g_left_out = left_out, g_more_zones = more_zones, g_model_stack = model_stack;
+    }
+};
+DC_HOOK_ENTRY(draw_pass) {
+    auto& extra = dream::ExtraPass::get();
+    if (!g_redraw_test || extra.running()) return false;
+    const bool shown = g_redraw_test >= 3;
+    const char* why = shown ? g_halfway.hold(m) : nullptr;
+    extra.ready = false;
+    // Pictures that cannot be drawn half way (menus, loading, other cameras) are blended, as in Smooth 60. Only a
+    // blend needs the models' points, so they are kept from the first such step on.
+    if (auto& tags = dream::pvr::draw_tags(); shown && extra.wanted && tags.enabled && !tags.points.empty())
+        tags.keep_points = why != nullptr;
+    if (shown && (why || !extra.wanted)) {
+        ++g_redraw_not[why ? why : "off"];
+        return false;
+    }
+    extra.keep_ram = g_redraw_test == 2;
+    extra.expect.clear();
+    extra.picture_words.clear();
+    extra.picture_labels.clear();
+    const DrawKeep state;
+    g_outlines.learn = false;
+    const bool done = extra.run(c, dream::gen::fn_0c0b34d0,
+        [&] { if (shown) g_halfway.apply(m, g_redraw_t); },
+        [&] {
+            // The see-through list went to the graphics hardware while drawing, the others are in memory.
+            if (shown) extra.add_list(extra.list.stream, extra.list.tags);
+            else extra.expect.push_back(extra.list.stream);
+            const auto& tags = dream::pvr::draw_tags();
+            for (int l = 0; l < 4; ++l) {
+                const std::uint32_t now = m.read32(kListNow[l]), at = g_split.at[l];
+                std::vector<std::uint32_t> words, labels;
+                if (now > at && now - at < 0x400000u) words.resize((now - at) / 4u);
+                for (std::uint32_t w = 0; w < words.size(); ++w) words[w] = m.read32(at + 4u * w);
+                if (tags.enabled)
+                    for (std::uint32_t a = at; a < at + 4u * words.size(); a += 32u) labels.push_back(tags.at(a));
+                if (shown) extra.add_list(words, labels);
+                else extra.expect.push_back(std::move(words));
+            }
+        });
+    extra.ready = shown && done;
+    if (shown && !done) dream::pvr::draw_tags().keep_points = !dream::pvr::draw_tags().points.empty();
+    g_outlines.learn = true;
+    g_outlines.forget();
+    state.put_back();
+    return false;
+}
+DC_HOOK_ENTRY(update_pass) {
+    if (g_redraw_test >= 3 && dream::ExtraPass::get().wanted) g_halfway.capture(m);
+    return false;
+}
 
 DC_HOOK_ENTRY(scenery_view) {
+    g_scenery_drawn = g_cam.vblank;
+    all_zones(m);
     g_scenery_angle.widen(m, c.r[4]);
     return false;
 }

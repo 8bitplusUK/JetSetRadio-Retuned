@@ -120,6 +120,7 @@ void Frame::clear() {
     points.clear();
     vertices.clear();
     coverage.reset();
+    fine_coverage.reset();
     for (auto& l : lists) l.clear();
     modifiers.clear();
     min_z = 0;

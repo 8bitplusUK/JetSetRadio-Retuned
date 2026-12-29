@@ -121,6 +121,7 @@ bool Window::create(const char* title, int width, int height, bool want_validati
     vkAllocateCommandBuffers(ctx_.device(), &cai, cmds_.data());
 
     fences_.resize(kFramesInFlight);
+    timers_ = std::make_unique<GpuTimer[]>(kFramesInFlight);
     acquired_.resize(kFramesInFlight);
     // "Rendered" semaphores are per swapchain image, not per frame in flight: the presentation
     // engine releases one only when that image is presented again, so reusing it by frame index
@@ -389,6 +390,7 @@ void Window::destroy_swapchain() {
 }
 
 bool Window::recreate_swapchain() {
+    ++rebuilds;
     destroy_swapchain();
     return create_swapchain();
 }
@@ -946,11 +948,13 @@ bool Window::begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd) {
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd, &bi);
+    timers_[frame_].begin(ctx_, cmd, "gpu present");
     return true;
 }
 
 bool Window::end_frame(std::uint32_t image_index) {
     VkCommandBuffer cmd = cmds_[frame_];
+    timers_[frame_].mark(cmd, "gpu present pass");
     vkEndCommandBuffer(cmd);
     if (dxgi_) {
         VkSubmitInfo si{};
@@ -995,6 +999,8 @@ bool Window::end_frame(std::uint32_t image_index) {
     const VkResult r = vkQueuePresentKHR(ctx_.queue(), &pi);
     last_presented_ = image_index;
     frame_ = (frame_ + 1) % kFramesInFlight;
+    present_suboptimal += r == VK_SUBOPTIMAL_KHR;
+    present_out_of_date += r == VK_ERROR_OUT_OF_DATE_KHR;
     return r == VK_SUCCESS;
 }
 
@@ -1078,6 +1084,7 @@ void Window::destroy() {
         for (VkFence f : fences_) vkDestroyFence(ctx_.device(), f, nullptr);
         for (VkSemaphore s : acquired_) vkDestroySemaphore(ctx_.device(), s, nullptr);
         for (VkSemaphore s : rendered_) vkDestroySemaphore(ctx_.device(), s, nullptr);
+        timers_.reset();
         fences_.clear();
         acquired_.clear();
         rendered_.clear();

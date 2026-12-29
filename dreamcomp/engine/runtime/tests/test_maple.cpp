@@ -146,3 +146,39 @@ TEST_CASE("a trigger keeps its travel") {
     CHECK(trigger_byte(-1.0f) == 0x00);
     CHECK(trigger_byte(2.0f) == 0xFF);
 }
+
+TEST_CASE("maple: a card and a vibration pack in one socket answer for both") {
+    using namespace dream::maple;
+    auto card = std::make_unique<MemoryCard>();
+    card->format();
+    auto pack = std::make_unique<VibrationPack>();
+    unsigned shakes = 0;
+    pack->on_vibrate = [&](float strength, unsigned) { shakes += strength > 0.0f; };
+    CardWithPack both(std::move(card), std::move(pack));
+
+    Payload status;
+    CHECK(both.handle(kDeviceRequest, nullptr, 0, status) == kDeviceStatus);
+    CHECK(status.bytes().size() == 112);  // as every device status
+    std::uint32_t words[4];
+    std::memcpy(words, status.bytes().data(), sizeof words);
+    CHECK(words[0] == (kStorage | kLcd | kClock));  // a plain card, to the game
+    CHECK(CardWithPack::plugged);
+    CHECK(words[3] == 0x00410F00u);  // storage data third, where a plain card has it
+
+    // Block 0 written through the pair comes back, and shakes nothing.
+    std::uint32_t write[2 + 32] = {kStorage, 0};
+    for (unsigned i = 0; i < 32; ++i) write[2 + i] = 0x01010101u * i;
+    Payload ignored;
+    both.handle(kBlockWrite, write, 34, ignored);  // no file behind this card: kept in memory only
+    Payload block;
+    const std::uint32_t read[2] = {kStorage, 0};
+    CHECK(both.handle(kBlockRead, read, 2, block) == kDataTransfer);
+    CHECK(std::memcmp(block.bytes().data() + 8, write + 2, 128) == 0);
+    CHECK(shakes == 0);
+
+    const std::uint32_t shake[2] = {kVibration, 0x00107010u | 0x700u};
+    Payload none;
+    CHECK(both.handle(kSetCondition, shake, 2, none) == kDeviceReply);
+    CHECK(shakes == 1);
+    CHECK(both.card->block_writes == 1);
+}

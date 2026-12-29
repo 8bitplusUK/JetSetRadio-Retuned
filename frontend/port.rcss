@@ -99,6 +99,7 @@ body.ingame { background-color: transparent; }
 	font-size: 32dp;
 	line-height: 1;
 	letter-spacing: 4dp;
+	text-transform: uppercase;
 	color: #9aa0a8;
 	white-space: nowrap;
 }
@@ -484,3 +485,35 @@ body.ingame.compact #modal.confirm { width: 460dp; margin-left: -230dp; }
 @media (max-aspect-ratio: 3/2) {
 	body.ingame.compact #panel.console { width: 960dp; margin-left: -480dp; }
 }
+
+/* The list page (dreamcomp list_page.h): no side column, rows in the middle. */
+#panel.list #pmain { align-items: center; margin-right: 0; }
+#panel.console.list #prows .plabel { width: 330dp; }
+/* ^ the longest: "Grind City, Grind Square" */
+
+/* The graffiti import page (dreamcomp docs/FRONTEND.md "Picture import"): rows left, the picture right. */
+#panel.pictures #pmain { flex: 1 1 0; margin-right: 32dp; }
+#panel.pictures #paside { width: 540dp; }
+#panel.console.pictures #prows .prow { height: 42dp; margin-bottom: 7dp; }
+#panel.console.pictures #prows .plabel { width: 172dp; font-size: 18dp; }
+#panel.console.pictures #prows .pvalue { font-size: 18dp; }
+#panel.console.pictures #prows .inline-button { height: 30dp; line-height: 30dp; }
+#panel.console.pictures #pdesc { height: 104dp; }
+#g-frame { height: 284dp; box-sizing: border-box; padding: 14dp; background-color: #262a2f; display: flex; align-items: center; justify-content: center; }
+#g-view { flex: 0 0 auto; cursor: move; }
+#g-view.none { background-color: #1c1e22; cursor: arrow; display: flex; align-items: center; justify-content: center; }
+#g-img { display: block; }
+#g-none { width: 100%; text-align: center; font-size: 18dp; font-weight: 700; letter-spacing: 1dp; text-transform: uppercase; color: #9aa0a8; }
+#g-info { margin-top: 14dp; font-size: 17dp; font-weight: 500; color: #c9ccd1; }
+#g-info b { font-weight: 700; color: #ffffff; }
+#panel.pictures.manage #pmain { align-items: center; margin-right: 0; }
+#panel.console.pictures.manage #prows { max-width: 900dp; }
+#panel.console.pictures.manage #pdesc { max-width: 900dp; }
+#panel.console.pictures.manage #prows .prow { height: 60dp; }
+.tbox { width: 190dp; }
+.tpic { display: block; height: 44dp; }
+.tnone { width: 98dp; }
+.tname { flex: 1 1 0; font-size: 19dp; font-weight: 700; overflow: hidden; white-space: nowrap; }
+.tinfo { width: 210dp; font-size: 17dp; color: #9aa0a8; }
+.prow:focus .tinfo { color: #ffffff; }
+#panel.pictures .pnote { padding: 18dp 22dp; font-size: 18dp; }

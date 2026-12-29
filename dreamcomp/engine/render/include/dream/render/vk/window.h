@@ -13,6 +13,7 @@
 #include "dream/render/input.h"
 #include "dream/render/vk/context.h"
 #include "dream/render/vk/dxgi_present.h"
+#include "dream/render/vk/gpu_timer.h"
 #include "dream/render/vk/resources.h"
 
 #include <vulkan/vulkan.h>
@@ -94,6 +95,8 @@ public:
     bool begin_frame(std::uint32_t& image_index, VkCommandBuffer& cmd);
     bool end_frame(std::uint32_t image_index);
     bool recreate_swapchain();
+    // For the run log (dreamcomp): times the swapchain was rebuilt, and why the driver asked.
+    std::uint64_t rebuilds = 0, present_suboptimal = 0, present_out_of_date = 0;
 
     // True while the user has not closed the window; pumps the event queue and refreshes the
     // control state below.
@@ -246,6 +249,7 @@ private:
     VkCommandPool pool_ = VK_NULL_HANDLE;
     std::vector<VkCommandBuffer> cmds_;
     std::vector<VkFence> fences_;
+    std::unique_ptr<GpuTimer[]> timers_;  // DREAM_MEASURE, one per frame in flight
     std::vector<VkSemaphore> acquired_, rendered_;
     std::uint32_t frame_ = 0;
     std::uint32_t last_presented_ = 0;

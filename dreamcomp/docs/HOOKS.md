@@ -58,6 +58,7 @@ bit-identical. Finding it in a new game:
 |---|---|---|---|---|---|
 | Soulcalibur | 0x8C22346C | 0x0C224800 | 0x8C379E38 | 22 | fight: 60.4 -> 52.3 G cycles |
 | Jet Grind Radio | 0x8C224330 | 0x0C226240 | 0x8C32DBB0 | 22 | play: 111.6 -> 85.6 G cycles |
+| Jet Set Radio (PAL) | 0x8C225B50 | 0x0C227A60 | 0x8C32F470 | 22 | 30 s of play with `smooth60`: 12.9 -> 10.5 G cycles |
 
 ## How it works (to build the same thing elsewhere)
 
@@ -71,4 +72,6 @@ bit-identical. Finding it in a new game:
   (`engine/translator/src/emit/emit.cpp`).
 - `DC_HOOK_ENTRY/EXIT` (`include/dreamcomp/hook.h`) open `namespace dream::gen` and define the
   matching symbols, so the generated unit links against the port's definitions.
+- An exit hook can be missed: when the guest switches threads inside the function, it is finished through
+  `F__resume` without the wrapper. A hook pair that holds state must cope with an entry without an exit.
 - Cost: one direct call per hooked function call; unhooked functions are unchanged.

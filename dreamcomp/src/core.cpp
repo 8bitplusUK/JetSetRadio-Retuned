@@ -32,6 +32,7 @@
 #include "dream/runtime/host_ext.h"
 #include "dream/runtime/pvr/draw_tags.h"
 #include "dream/runtime/system.h"
+#include "dreamcomp/list_page.h"
 #include "dreamcomp/port.h"
 #include "dreamcomp/hud.h"
 #include "dreamcomp/sharp2d.h"
@@ -238,6 +239,11 @@ float expanded_target(float window_aspect) {
     return std::clamp(a, 4.0f / 3.0f, g_port ? g_port->max_aspect : 4.0f / 3.0f);
 }
 
+#ifdef DREAMCOMP_WITH_FRONTEND
+frontend::Overlay* g_overlay = nullptr;  // Core's, for list_page.h; guest thread
+#endif
+bool g_list_closed = false;  // no menu to show a list in: closed at once
+
 class Core final : public dream::host::Extension {
 public:
     const char* name() const override { return "dreamcomp"; }
@@ -362,7 +368,7 @@ public:
             if (eq != std::string::npos &&
                 (key == "texture_pack" || key == "dump_textures" || key == "aspect" ||
                  key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" || key == "aa" ||
-                 key == "fps" || key == "smooth60" || key == "frame_timing" || key == "latency" ||
+                 key == "fps" || key == "smooth60" || key == "frame_timing" || key == "latency" || key == "gpu" || key == "language" ||
                  key == "online" || key == "online_dns"))  // online: decides --bba below
                 g_settings.set(key, kv.substr(eq + 1));
         }
@@ -397,7 +403,7 @@ public:
         // on; the vertex lists only blending needs come with --inbetween.
         if (g_port->draw_tags)
             dream::pvr::draw_tags().enable(/*with_points=*/false);
-        if (g_port->draw_tags && g_settings.get_bool("smooth60", false)) {
+        if (g_port->draw_tags && smooth60_on(g_settings)) {
             if (!has_flag(args, "--inbetween"))
                 args.push_back("--inbetween");
         } else if (!has_flag(args, "--interpolate") && !has_flag(args, "--interpolate-auto")) {
@@ -412,6 +418,19 @@ public:
         // "exact" keeps the Dreamcast's 59.94 Hz.
         if (g_settings.get("frame_timing", "display") != "exact" && !has_flag(args, "--sync-display"))
             args.push_back("--sync-display");
+        // The graphics card to draw with, by name; "auto" (default) leaves it to the engine.
+        if (const std::string gpu = g_settings.get("gpu", "auto");
+            !gpu.empty() && gpu != "auto" && !has_flag(args, "--gpu")) {
+            args.push_back("--gpu");
+            args.push_back(gpu);
+        }
+        // The console's language, for a game that follows it (PortInfo::languages).
+        if (const std::string lang = g_settings.get("language");
+            g_port && !lang.empty() && !has_flag(args, "--language") &&
+            std::any_of(g_port->languages.begin(), g_port->languages.end(), [&](const auto& l) { return lang == l.key; })) {
+            args.push_back("--language");
+            args.push_back(lang);
+        }
         // Latency (docs/PACING.md): "low" presents through DXGI on Windows (about 13 ms less where
         // every frame is finished in time); "standard" (default) through the Vulkan swapchain.
         if (g_settings.get("latency", "standard") == "low" && !has_flag(args, "--present-path")) {
@@ -461,14 +480,20 @@ public:
                 }
             }
             if (!has_flag(args, "--vmu")) {
-                const std::string vmu = g_settings.get(
-                    "vmu", (default_config_dir(id) / "vmu_a1.bin").string());
+                const std::string vmu = card_file();
                 // The engine creates a missing card, but not the folder it lives in, which on a
                 // first launch does not exist yet.
                 std::error_code ec;
                 std::filesystem::create_directories(std::filesystem::path(vmu).parent_path(), ec);
                 args.push_back("--vmu");
                 args.push_back(vmu);
+                // A second card for the controller's other socket, when the player has put one there.
+                const auto second = std::filesystem::path(vmu).parent_path() / "vmu_a2.bin";
+                if (!has_flag(args, "--vmu2") && std::filesystem::path(vmu).filename() != second.filename() &&
+                    std::filesystem::is_regular_file(second, ec)) {
+                    args.push_back("--vmu2");
+                    args.push_back(second.string());
+                }
             }
         }
         // Online (the setting above, or --bba on the command line): the in-game menu stays closed.
@@ -506,6 +531,12 @@ public:
 
     // The launcher window (docs/FRONTEND.md). Quit ends the process; Start returns with the
     // settings saved; a launcher that cannot open says why and the game starts as before.
+    // The memory card a windowed game gets when the command line names none.
+    static std::string card_file() {
+        const std::string id = g_port && g_port->id ? g_port->id : "dreamcomp";
+        return g_settings.get("vmu", (default_config_dir(id) / "vmu_a1.bin").string());
+    }
+
     static void run_launcher(const std::vector<std::string>& args, const std::string& shot,
                              const std::string& tab, const std::string& size) {
 #ifdef DREAMCOMP_WITH_FRONTEND
@@ -514,6 +545,7 @@ public:
         ctx.port = g_port;
         ctx.config = flag_value(args, "--config");
         ctx.exe_dir = exe_dir(args[0]);
+        ctx.card = has_flag(args, "--vmu") ? std::filesystem::path(flag_value(args, "--vmu")) : card_file();
         ctx.screenshot = shot;
         ctx.tab = tab;
         ctx.version = version_line();
@@ -593,7 +625,8 @@ public:
             auto& painter = dream::render::texture_painter();
             painter.wants = [](const dream::render::TextureInfo& t) {
                 for (const auto& r : g_port->repaints)
-                    if (r.width == t.width && r.height == t.height)
+                    if (r.width == t.width && r.height == t.height &&
+                        (!r.format || dream::render::texture_format_name(t) == r.format))
                         return true;
                 return false;
             };
@@ -886,6 +919,7 @@ public:
                 oc.picture_aspect = [] { return target_aspect(); };
             }
             overlay_ = std::make_unique<frontend::Overlay>(oc);
+            g_overlay = overlay_.get();
         }
         return true;
 #else
@@ -950,7 +984,7 @@ public:
         if (hc.set_render_scale)
             hc.set_render_scale(static_cast<unsigned>(std::clamp(g_settings.get_int("scale", 2), 1, 8)));
         if (g_port->draw_tags && hc.set_inbetween)
-            hc.set_inbetween(g_settings.get_bool("smooth60", false));
+            hc.set_inbetween(smooth60_on(g_settings));
         if (hc.set_fullscreen && hc.fullscreen &&
             hc.fullscreen() != g_settings.get_bool("fullscreen", false))
             hc.set_fullscreen(g_settings.get_bool("fullscreen", false));
@@ -963,6 +997,7 @@ public:
 
     void on_stop(dream::System& sys, const char* why) override {
 #ifdef DREAMCOMP_WITH_FRONTEND
+        g_overlay = nullptr;
         overlay_.reset();
 #endif
         if (hud_corrected_)
@@ -1048,5 +1083,26 @@ bool port_icon(const unsigned char** png, std::size_t* size) {
 Settings& settings() { return g_settings; }
 
 RegisterPort::RegisterPort(const PortInfo& info) { g_port = &info; }
+
+namespace frontend {
+void show_list(ListPage page) {
+#ifdef DREAMCOMP_WITH_FRONTEND
+    if (g_overlay) {
+        g_overlay->show_list(std::move(page));
+        return;
+    }
+#endif
+    (void)page;
+    g_list_closed = true;
+}
+bool list_answer(std::string& id) {
+#ifdef DREAMCOMP_WITH_FRONTEND
+    if (g_overlay && g_overlay->list_answer(id))
+        return true;
+#endif
+    id.clear();
+    return std::exchange(g_list_closed, false);
+}
+}  // namespace frontend
 
 }  // namespace dreamcomp

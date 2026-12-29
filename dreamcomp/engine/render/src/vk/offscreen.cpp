@@ -148,6 +148,7 @@ void Offscreen::destroy() {
     if (ctx_ && ctx_->device() && pending_)
         wait();
     destroy_oit();
+    timer_.destroy();
     if (ctx_ && ctx_->device()) {
         VkDevice dev = ctx_->device();
         if (fence_)
@@ -187,7 +188,11 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
         return false;
     }
 
-    renderer.prepare(cmd_, frame);  // texture uploads happen outside the render pass
+    timer_.begin(*ctx_, cmd_, "gpu picture");
+    {
+        const MeasureScope ms("cpu prepare");
+        renderer.prepare(cmd_, frame);  // texture uploads happen outside the render pass
+    }
 
     // Per-pixel translucency (dreamcomp): only for frames the hardware would sort per pixel and
     // that have translucent polygons at all.
@@ -200,6 +205,7 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
         // The previous list frame finished (wait() above): grow the node buffer if it ran out.
         std::uint32_t used = 0;
         std::memcpy(&used, node_count_.mapped(), sizeof used);
+        measure().add("transparent pixels stored", used);
         if (used > node_capacity_ && node_capacity_ < node_capacity_max_) {
             const std::uint32_t grown = static_cast<std::uint32_t>(std::min<std::uint64_t>(
                 node_capacity_max_, std::max<std::uint64_t>(used, node_capacity_) * 3 / 2));
@@ -264,6 +270,7 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
     rpbi.renderArea.extent = extent_;
     rpbi.clearValueCount = 2;
     rpbi.pClearValues = clears;
+    timer_.mark(cmd_, "gpu uploads and clears");
     vkCmdBeginRenderPass(cmd_, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     const VkViewport viewport{
         0.0f, 0.0f, static_cast<float>(extent_.width), static_cast<float>(extent_.height),
@@ -271,7 +278,13 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
     const VkRect2D scissor{{0, 0}, extent_};
     vkCmdSetViewport(cmd_, 0, 1, &viewport);
     vkCmdSetScissor(cmd_, 0, 1, &scissor);
-    renderer.draw(cmd_, frame, geometry, extent_, oit_now ? oit_set_ : VK_NULL_HANDLE);
+    renderer.timer = &timer_;
+    {
+        const MeasureScope ms("cpu record draws");
+        renderer.draw(cmd_, frame, geometry, extent_, oit_now ? oit_set_ : VK_NULL_HANDLE);
+    }
+    renderer.timer = nullptr;
+    measure().add("draws", renderer.draw_calls);
     vkCmdEndRenderPass(cmd_);
 
     if (oit_now) {
@@ -344,6 +357,7 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
                                 &resolve_set_, 0, nullptr);
         vkCmdDraw(cmd_, 3, 1, 0, 0);
         vkCmdEndRenderPass(cmd_);
+        timer_.mark(cmd_, "gpu transparent resolve");
         oit_last_frame_ = true;
     }
 
@@ -375,6 +389,7 @@ bool Offscreen::render(Renderer& renderer, const Frame& frame, const FrameGeomet
     }
 
     vkResetFences(ctx_->device(), 1, &fence_);
+    const MeasureScope submit_ms("cpu submit");
     VkSubmitInfo si{};
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;

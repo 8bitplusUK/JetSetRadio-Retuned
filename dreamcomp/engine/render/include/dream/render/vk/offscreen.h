@@ -76,6 +76,7 @@ private:
     // Pipelining (dreamcomp): render() returns once the frame is submitted; the CPU waits for it
     // only when it next needs the command buffer or the pixels.
     bool pending_ = false;
+    GpuTimer timer_;  // DREAM_MEASURE
     bool host_frame_ = false;  // the last render already copied the frame to the host
 
     // Per-pixel translucency (dreamcomp): the renderer appends translucent fragments to per-pixel

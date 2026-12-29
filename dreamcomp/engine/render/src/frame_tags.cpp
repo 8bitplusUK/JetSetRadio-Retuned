@@ -1,4 +1,6 @@
 // The draws behind one display list, taken out of the runtime's rings (dreamcomp).
+#include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <unordered_map>
 
@@ -12,6 +14,7 @@ void FrameTags::resolve(const std::vector<std::uint32_t>& labels) {
     chunks.assign(labels.size(), 0);
     draws.assign(1, ModelDraw{});
     points.clear();
+    points.reserve(1u << 16);
     std::unordered_map<std::uint32_t, std::uint32_t> seen;
     std::uint32_t last = 0, last_index = 0;
     for (std::size_t i = 0; i < labels.size(); ++i) {
@@ -26,9 +29,15 @@ void FrameTags::resolve(const std::vector<std::uint32_t>& labels) {
                                   static_cast<std::uint32_t>(points.size()), 0, d->projected ? 1u : 0u};
                     if (tags.has_points(*d)) {
                         out.count = d->count;
-                        for (std::uint32_t k = 0; k < d->count; ++k) {
-                            const auto& p = tags.points[(d->first + k) % tags.kPoints];
-                            points.push_back({p.x, p.y, p.z});
+                        // At most twice round the ring's end, each part in one go.
+                        static_assert(sizeof(ModelPoint) == sizeof(tags.points[0]));
+                        const std::size_t at = points.size();
+                        points.resize(at + d->count);
+                        for (std::uint32_t k = 0; k < d->count;) {
+                            const auto from = static_cast<std::uint32_t>((d->first + k) % tags.kPoints);
+                            const std::uint32_t n = std::min(d->count - k, tags.kPoints - from);
+                            std::memcpy(&points[at + k], &tags.points[from], n * sizeof(ModelPoint));
+                            k += n;
                         }
                     }
                     it->second = static_cast<std::uint32_t>(draws.size());

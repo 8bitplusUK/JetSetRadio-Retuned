@@ -4,6 +4,7 @@
 #include "dream/runtime/aica/mixer.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -130,14 +131,10 @@ SampleType decode_adpcm(u32 sample, s32 prev, s32& quant) {
 // DSP float format (Audio Overload SDK)
 u16 dsp_pack(s32 val) {
     const int sign = (val >> 23) & 1;
-    u32 temp = (static_cast<u32>(val) ^ (static_cast<u32>(val) << 1)) & 0xFFFFFFu;
-    int exponent = 0;
-    for (int k = 0; k < 12; k++) {
-        if (temp & 0x800000u)
-            break;
-        temp <<= 1;
-        exponent += 1;
-    }
+    const u32 temp = (static_cast<u32>(val) ^ (static_cast<u32>(val) << 1)) & 0xFFFFFFu;
+    // Leading zeros of the 24 bits, 12 at most (dreamcomp: was a loop over the bits, whose exit
+    // the host's branch predictor could not guess).
+    const int exponent = std::min(std::countl_zero(temp << 8), 12);
     u32 uval = static_cast<u32>(val);
     if (exponent < 12)
         uval <<= exponent;
@@ -849,6 +846,8 @@ struct Mixer::Channel {
 Mixer::Mixer(std::uint8_t* regs, std::uint8_t* aram) noexcept
     : regs_(regs), aram_(aram), chans_(nullptr) {
     chans_ = new Channel[64];
+    if (const char* e = std::getenv("DREAM_PLAIN_DSP"))
+        plain_dsp = *e && *e != '0';
     reset();
 }
 
@@ -993,9 +992,18 @@ unsigned Mixer::active_channels() const noexcept {
     return n;
 }
 
-void Mixer::dsp_step() {
+namespace {
+// DspState::Fast::sum: X * Y + B, by where the three come from.
+// Bits 0-1 B (0 a TEMP, 1 the last sum, 2 nothing), bit 2 minus B, bit 3 X (0 the TEMP, 1 INPUTS),
+// bits 4-5 Y (ysel).
+constexpr unsigned kNoSum = 64;
+// DspState::Fast::extra.
+constexpr unsigned kDoShift = 1, kDoTwt = 2, kDoIwt = 4, kDoMemory = 8, kDoRare = 16, kDoInputs = 32;
+}  // namespace
+
+void Mixer::dsp_decode() {
     DspData* dsp = reinterpret_cast<DspData*>(regs_ + 0x3000);
-    if (dsp_.dirty) {
+    {
         dsp_.dirty = false;
         dsp_.stopped = true;
         dsp_.steps = 0;
@@ -1036,8 +1044,166 @@ void Mixer::dsp_step() {
             op.flags = f;
         }
     }
+    // Backwards: a sum is only made when a later step reads it, through its shifter or as its B.
+    bool sum_read = false;  // by the step after this one
+    for (int step = dsp_.steps - 1; step >= 0; --step) {
+        const DspState::Op& op = dsp_.ops[step];
+        // An all-zero step is an ordinary one with nothing set: TEMP[0] * FRC + TEMP[0].
+        const unsigned f = op.flags & ~static_cast<unsigned>(kOpNop);
+        const bool memory = (step & 1) && (f & (kOpMrd | kOpMwt));
+        const bool shifted = (f & (kOpTwt | kOpFrcl | kOpEwt)) || (memory && (f & kOpMwt)) ||
+                             ((f & kOpAdrl) && op.shift == 3);
+        const unsigned b = (f & kOpZero) ? 2u : (f & kOpBsel) ? 1u : 0u;
+        DspState::Fast& fast = dsp_.fast[step];
+        fast.sum = static_cast<std::uint8_t>(
+            sum_read ? b | ((f & kOpNegb) && b != 2u ? 4u : 0u) | ((f & kOpXsel) ? 8u : 0u) |
+                           (static_cast<unsigned>(op.ysel) << 4)
+                     : kNoSum);
+        const bool rare = (f & (kOpFrcl | kOpYrl | kOpAdrl | kOpEwt)) != 0;
+        const bool inputs = (sum_read && (f & kOpXsel)) || (f & (kOpYrl | kOpAdrl));
+        fast.extra = static_cast<std::uint8_t>(
+            (shifted ? kDoShift : 0u) | ((f & kOpTwt) ? kDoTwt : 0u) | ((f & kOpIwt) ? kDoIwt : 0u) |
+            (memory ? kDoMemory : 0u) | (rare ? kDoRare : 0u) | (inputs ? kDoInputs : 0u));
+        sum_read = shifted || (sum_read && b == 1u);
+    }
+}
+
+void Mixer::dsp_step() {
+    if (dsp_.dirty) {
+        dsp_.dirty = false;
+        dsp_decode();
+    }
     if (dsp_.stopped)
         return;
+    if (plain_dsp)
+        dsp_run_plain();
+    else
+        dsp_run_fast();
+    --dsp_.MDEC_CT;
+    if (dsp_.MDEC_CT == 0)
+        dsp_.MDEC_CT = dsp_.RBL + 1;
+}
+
+// The steps as decoded, without the work whose result nothing reads (dreamcomp). Must leave
+// everything dsp_run_plain() leaves: test_mixer.cpp compares the two on random programmes.
+void Mixer::dsp_run_fast() {
+    DspData* dsp = reinterpret_cast<DspData*>(regs_ + 0x3000);
+    DspState& st = dsp_;
+    const u32 mdec = st.MDEC_CT;
+    s32 ACC = 0, FRC_REG = 0, Y_REG = 0;
+    s32 MEMVAL[4] = {0, 0, 0, 0};
+    u32 ADRS_REG = 0;
+    for (int step = 0, steps = st.steps; step < steps; ++step) {
+        const DspState::Fast fast = st.fast[step];
+        const DspState::Op& op = st.ops[step];
+        const unsigned extra = fast.extra;
+        s32 INPUTS = 0;
+        if (extra & kDoInputs) {
+            const u32 IRA = op.ira;
+            if (IRA <= 0x1f)
+                INPUTS = st.MEMS[IRA];
+            else if (IRA <= 0x2F)
+                INPUTS = st.MIXS[IRA - 0x20] << 4;  // MIXS is 20 bits
+            else if (IRA <= 0x31)
+                INPUTS = static_cast<s32>(dsp->EXTS[IRA - 0x30]) << 8;  // EXTS is 16 bits
+        }
+        if (extra & kDoIwt)
+            st.MEMS[op.iwa] = MEMVAL[step & 3];
+        const s32 before = ACC;  // one-step delay at the adder output: the shifter sees this
+        // The sums real programmes are made of, each with nothing left to decide; one jump picks.
+        const auto temp = [&] { return st.TEMP[(op.tra + mdec) & 0x7F]; };
+        const auto coef = [&] { return static_cast<s32>(static_cast<s16>(dsp->COEF[step])) >> 3; };
+        const auto sum = [](s32 x, s32 y, s32 b) {
+            return static_cast<s32>((static_cast<s64>(x) * y) >> 12) + b;
+        };
+        constexpr unsigned kInput = 8, kCoef = 1u << 4;
+        switch (fast.sum) {
+            case kNoSum:
+                break;
+            case kCoef | 0: {
+                const s32 t = temp();
+                ACC = sum(t, coef(), t);
+                break;
+            }
+            case kCoef | 1:
+                ACC = sum(temp(), coef(), before);
+                break;
+            case kCoef | 2:
+                ACC = sum(temp(), coef(), 0);
+                break;
+            case kCoef | kInput | 0:
+                ACC = sum(INPUTS, coef(), temp());
+                break;
+            case kCoef | kInput | 1:
+                ACC = sum(INPUTS, coef(), before);
+                break;
+            case kCoef | kInput | 2:
+                ACC = sum(INPUTS, coef(), 0);
+                break;
+            default: {
+                const s32 X = (fast.sum & kInput) ? INPUTS : temp();
+                const unsigned ysel = fast.sum >> 4;
+                const s32 Y = ysel == 1   ? coef()
+                              : ysel == 0 ? FRC_REG
+                              : ysel == 2 ? Y_REG >> 11
+                                          : (Y_REG >> 4) & 0x0FFF;
+                const unsigned from = fast.sum & 3u;
+                const s32 B = from == 0u ? temp() : from == 1u ? before : 0;
+                ACC = sum(X, Y, (fast.sum & 4u) ? -B : B);
+                break;
+            }
+        }
+        s32 SHIFTED = 0;
+        const u32 SHIFT = op.shift;
+        if (extra & kDoShift) {
+            SHIFTED = (SHIFT == 0 || SHIFT == 3) ? before : before << 1;
+            if (SHIFT < 2)
+                SHIFTED = std::min(std::max(SHIFTED, -0x00800000), 0x007FFFFF);
+            if (extra & kDoTwt)
+                st.TEMP[(op.twa + mdec) & 0x7F] = SHIFTED;
+        }
+        if (!(extra & (kDoRare | kDoMemory)))
+            continue;
+        const unsigned f = op.flags;
+        if (f & kOpYrl)
+            Y_REG = INPUTS;
+        if (f & kOpFrcl)
+            FRC_REG = SHIFT == 3 ? (SHIFTED & 0x0FFF) : (SHIFTED >> 11);
+        if (extra & kDoMemory) {
+            u32 ADDR = dsp->MADRS[op.masa];
+            if (f & kOpAdreb)
+                ADDR += ADRS_REG & 0x0FFF;
+            if (f & kOpNxadr)
+                ADDR++;
+            if (!(f & kOpTable)) {
+                ADDR += mdec;
+                ADDR &= st.RBL;
+            } else {
+                ADDR &= 0xFFFF;
+            }
+            ADDR <<= 1;
+            ADDR += st.RBP;
+            u8* const at = aram_ + (ADDR & kAramMask & ~1u);
+            if (f & kOpMrd) {
+                u16 w;
+                std::memcpy(&w, at, 2);
+                MEMVAL[(step + 2) & 3] = dsp_unpack(w);
+            }
+            if (f & kOpMwt) {
+                const u16 w = dsp_pack(SHIFTED);
+                std::memcpy(at, &w, 2);
+            }
+        }
+        if (f & kOpAdrl)
+            ADRS_REG =
+                SHIFT == 3 ? static_cast<u32>(SHIFTED >> 12) : static_cast<u32>(INPUTS >> 16);
+        if (f & kOpEwt)
+            dsp->EFREG[op.ewa] = static_cast<u32>(SHIFTED >> 8) & 0xFFFFu;
+    }
+}
+
+void Mixer::dsp_run_plain() {
+    DspData* dsp = reinterpret_cast<DspData*>(regs_ + 0x3000);
     s32 ACC = 0, SHIFTED = 0, X = 0, Y = 0, B = 0, INPUTS = 0;
     s32 MEMVAL[4] = {0, 0, 0, 0};
     s32 FRC_REG = 0, Y_REG = 0;
@@ -1123,9 +1289,6 @@ void Mixer::dsp_step() {
         if (f & kOpEwt)
             dsp->EFREG[op.ewa] = static_cast<u32>(SHIFTED >> 8) & 0xFFFFu;
     }
-    --st.MDEC_CT;
-    if (st.MDEC_CT == 0)
-        st.MDEC_CT = st.RBL + 1;
 }
 
 void Mixer::sample(std::int16_t& left, std::int16_t& right) {

@@ -10,6 +10,8 @@
 namespace dream::hle {
 
 enum class Language : std::uint8_t { Japanese = 0, English, German, French, Spanish, Italian };
+// "german" and so on (dreamcomp, --language); false: not one of them, `out` unchanged.
+bool language_from_name(std::string_view name, Language& out) noexcept;
 // The console's own region and video standard, as the factory partition records them. The numbering
 // is the console's, not ours: Flycast writes '0' + the value at the offsets stamped in format().
 enum class Region : std::uint8_t { Japan = 0, Usa, Europe };

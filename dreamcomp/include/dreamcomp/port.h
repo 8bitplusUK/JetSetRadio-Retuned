@@ -23,6 +23,7 @@ class System;
 namespace dreamcomp {
 
 class Settings;
+struct PictureImport;
 
 struct PortInfo {
     const char* id = nullptr;     // settings folder name, e.g. "soulcalibur"
@@ -129,6 +130,11 @@ struct PortInfo {
     // through the widened projection, so the HUD rule leaves them alone (docs/HUD.md).
     bool draw_tags = false;
 
+    // The port can also draw the scene between two pictures itself (engine ExtraPass, docs/INTERPOLATION.md): the menu
+    // then offers `smooth60 = redraw` as "Redraw 60". The port sets ExtraPass::wanted while that is the setting; all
+    // else is as with `true` (smooth60_on()).
+    bool redraw60 = false;
+
     // The port's hooks turn the game's camera with the host pad's right stick
     // (dream/runtime/host_ext.h, camera_stick()): the menu's Controls page then offers the settings
     // `camera_stick` (default on), `camera_speed` (percent, default 50), `camera_invert_x` and
@@ -150,6 +156,14 @@ struct PortInfo {
     };
     std::vector<Extra> extras;
 
+    // Languages the game itself has and picks by the console's own setting: the Mods page then offers
+    // the setting `language` (the engine's --language names; default the first), from the next start.
+    struct Language {
+        const char* key;    // "english", "german", "french", "spanish", "italian", "japanese"
+        const char* title;  // UTF-8
+    };
+    std::vector<Language> languages;
+
     // Textures the port recolours when they are decoded, known by shape and content hash
     // (docs/TEXTURE-PACKS.md); a texture pack's image wins. `paint` gets RGBA8 pixels. Only while
     // the on / off setting `key` is on (nullptr: always); a change shows at the next decode.
@@ -159,8 +173,13 @@ struct PortInfo {
         void (*paint)(std::uint32_t* pixels, std::uint32_t width, std::uint32_t height);
         const char* key = nullptr;
         bool on = true;  // the setting's default
+        const char* format = nullptr;  // only textures of this format are hashed, as a pack names it ("4444")
     };
     std::vector<Repaint> repaints;
+
+    // The launcher gets a page that turns the player's pictures into files on the memory card
+    // (picture_import.h, docs/FRONTEND.md). Static storage. nullptr: no page.
+    const PictureImport* pictures = nullptr;
 
     // Anything else the port wants each vblank (cheats, debug overlays...).
     void (*on_vblank)(dream::System& sys, Settings& settings) = nullptr;

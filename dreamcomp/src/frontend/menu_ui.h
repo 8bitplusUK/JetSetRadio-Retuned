@@ -23,6 +23,8 @@
 
 #include "dream/render/input.h"
 #include "dream/translator/config/game_config.h"
+#include "dreamcomp/list_page.h"
+#include "dreamcomp/picture_import.h"
 #include "launcher_model.h"
 
 union SDL_Event;
@@ -38,6 +40,7 @@ enum class Mode { Pregame, InGame };
 
 struct UiHost {
     std::function<void()> pick_disc;      // Pregame: open the file dialog (result: disc_picked)
+    std::function<void()> pick_picture;   // Pregame: the same for picture_picked
     std::function<void()> start;          // Pregame: Start Game
     std::function<void()> close_panel;    // InGame: the panel was closed (X, Esc, B, Select)
     std::function<void()> exit_game;      // quit the program
@@ -48,6 +51,7 @@ struct UiHost {
     // rewrote it, a call to make the running game use it.
     std::function<std::string()> bindings_path;
     std::function<void()> bindings_changed;
+    std::function<void(const std::string&)> list_picked;  // InGame: a row of open_list()
 };
 
 struct UiConfig {
@@ -56,6 +60,7 @@ struct UiConfig {
     std::filesystem::path config;   // the game's TOML
     std::filesystem::path exe_dir;  // frontend/ lives here
     std::string version;            // "dreamcomp 0.1.0 · Soulcalibur 0.1.0"
+    std::filesystem::path card;     // Pregame: the memory card (PortInfo::pictures)
 };
 
 class MenuUi final : public Rml::EventListener {
@@ -70,6 +75,7 @@ public:
     static std::vector<std::string> all_screens();
     std::string screen_name() const;
     void open_panel(const std::string& tab = {});  // empty: the last tab used
+    void open_list(ListPage page);  // the port's list (list_page.h) in place of the settings
     // The page itself, hidden while the HUD editor (F1) shares the overlay.
     void set_visible(bool on);
     void set_compact(bool on);  // body.compact: PortInfo::menu_fullscreen_scale
@@ -86,6 +92,10 @@ public:
     }
 
     void disc_picked(const std::string& path);
+    // The picture import page (menu_pictures.cpp, PortInfo::pictures).
+    void open_pictures();
+    void picture_picked(const std::string& path);   // empty: cancelled
+    void picture_dropped(const std::string& path);  // also opens the page
     void verify_now();
     bool playable() const;
     void set_pads(std::vector<std::string> names);
@@ -99,6 +109,38 @@ public:
     void ProcessEvent(Rml::Event& ev) override;
 
 private:
+    ListPage list_;
+    bool listing_ = false;
+    struct Pictures {
+        bool open = false;
+        bool manage = false;  // the list of what is on the card
+        bool dialog = false;
+        Picture source;       // as loaded
+        Picture cut;          // with the background taken out (the chosen strength)
+        std::string name;     // the file's, without its ending
+        unsigned size = 0;
+        Placement at;
+        int background = 0;   // tolerance; 0: left alone
+        Picture shown;        // in the frame
+        std::vector<std::uint8_t> file;
+        std::vector<PictureImport::Item> items;
+        unsigned free = 0;
+        std::string card_error;
+        std::string removing;  // the file the open question is about
+        bool drag = false;
+        float drag_x = 0, drag_y = 0;
+    } pic_;
+    std::string page_pictures();
+    std::string pic_slider(const std::string& key, const std::string& name, float share, const std::string& label, const std::string& help);
+    void pic_card();     // reads the card again
+    void pic_changed();  // the source, size or placement did
+    void pic_move(float dx, float dy);
+    bool pic_adjust(const std::string& key, int step);   // left / right on a slider
+    bool pic_slide(const std::string& key, float share);  // a click on one
+    bool pic_select(const std::string& key, const std::string& value);
+    bool pic_act(const std::string& kind, const std::string& arg);
+    void pic_save();
+    bool pic_mouse(const SDL_Event& ev, float x, float y);
     struct Desc {
         std::string title, text;
         bool live = true;
@@ -108,6 +150,7 @@ private:
     void rebuild();
     std::string page_launcher() const;
     std::string page_panel();
+    std::string page_list();           // list_ in the console layout's frame
     std::string page_panel_console();  // PortInfo::menu_layout == "console"
     std::string page_modal() const;
     void radio_step(const std::string& key, int step);  // console tiles: next enabled choice
@@ -202,6 +245,7 @@ private:
         bool confirm_quit = false;  // "Quit <game>?" with Quit / Cancel
         bool confirm_restart = false;  // "Restart <game>?" with Restart / Cancel
         bool confirm_update = false;   // "Update to vX?" with Update / Cancel (update_tag_)
+        std::string yes, act;          // any other question: the first button and what it does
     };
     bool modal_open_ = false;
     Modal modal_;

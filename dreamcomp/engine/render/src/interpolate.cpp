@@ -1,10 +1,14 @@
 #include "dream/render/interpolate.h"
 
+#include "dream/render/parallel.h"
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <bit>
 #include <future>
-#include <unordered_set>
+#include <optional>
+#include <span>
 #include <unordered_map>
 #include <utility>
 
@@ -87,20 +91,23 @@ MatchStats match_frames(const Frame& older, const Frame& newer, unsigned window,
 namespace {
 
 // Calls f(square, z) for every square whose middle the triangle covers. `cull` as in the ISP word.
-template <class F>
+// `Side`: of a square, in guest pixels: 16, or 4 for a closer look.
+template <int Side, class F>
 void squares(const float (&fx)[3], const float (&fy)[3], const float (&z)[3], unsigned cull, bool odd,
              F&& f) {
+    constexpr int kW = 640 / Side, kH = 480 / Side;
+    constexpr float kSide = Side, kMid = Side * 0.5f, kPer = 1.0f / Side;
     // Most triangles are small and lie between the middles, or off the screen.
     const float left = std::min({fx[0], fx[1], fx[2]}), right = std::max({fx[0], fx[1], fx[2]});
     const float top = std::min({fy[0], fy[1], fy[2]}), bottom = std::max({fy[0], fy[1], fy[2]});
-    if (!(right >= 8.0f && left <= 632.0f && bottom >= 8.0f && top <= 472.0f))
+    if (!(right >= kMid && left <= 640.0f - kMid && bottom >= kMid && top <= 480.0f - kMid))
         return;
-    const auto first = [](float v) { return v <= 8.0f ? 0 : static_cast<int>((v + 8.0f) * 0.0625f - 1e-4f); };
+    const auto first = [](float v) { return v <= kMid ? 0 : static_cast<int>((v + kMid) * kPer - 1e-4f); };
     const auto final = [](float v, int n) {
-        return v >= 16.0f * static_cast<float>(n) ? n - 1 : static_cast<int>((v - 8.0f) * 0.0625f);
+        return v >= kSide * static_cast<float>(n) ? n - 1 : static_cast<int>((v - kMid) * kPer);
     };
-    const int x0 = first(left), x1 = final(right, Coverage::kW);
-    const int y0 = first(top), y1 = final(bottom, Coverage::kH);
+    const int x0 = first(left), x1 = final(right, kW);
+    const int y0 = first(top), y1 = final(bottom, kH);
     if (x0 > x1 || y0 > y1)
         return;
     const double x[3] = {fx[0], fx[1], fx[2]}, y[3] = {fy[0], fy[1], fy[2]};
@@ -115,7 +122,7 @@ void squares(const float (&fx)[3], const float (&fy)[3], const float (&z)[3], un
     const double dy = ((x[1] - x[0]) * z2 - (x[2] - x[0]) * z1) * k;
     for (int r = y0; r <= y1; ++r) {
         // Where this row enters and leaves the triangle.
-        const double py = r * 16.0 + 8.0;
+        const double py = r * double{kSide} + kMid;
         double from = 1e30, to = -1e30;
         for (int a = 0; a < 3; ++a) {
             const int b = a == 2 ? 0 : a + 1;
@@ -125,13 +132,13 @@ void squares(const float (&fx)[3], const float (&fy)[3], const float (&z)[3], un
             from = std::min(from, at);
             to = std::max(to, at);
         }
-        if (!(from <= to) || to < 8.0 || from > 632.0)
+        if (!(from <= to) || to < kMid || from > 640.0 - kMid)
             continue;
-        const int c0 = std::max(x0, static_cast<int>(std::ceil((std::max(from, 0.0) - 8.0) * 0.0625)));
-        const int c1 = std::min(x1, static_cast<int>((std::min(to, 640.0) - 8.0) * 0.0625));
+        const int c0 = std::max(x0, static_cast<int>(std::ceil((std::max(from, 0.0) - kMid) * kPer)));
+        const int c1 = std::min(x1, static_cast<int>((std::min(to, 640.0) - kMid) * kPer));
         for (int c = c0; c <= c1; ++c)
-            f(r * Coverage::kW + c,
-              static_cast<float>(z[0] + dx * (c * 16.0 + 8.0 - x[0]) + dy * (py - y[0])));
+            f(r * kW + c,
+              static_cast<float>(z[0] + dx * (c * double{kSide} + kMid - x[0]) + dy * (py - y[0])));
     }
 }
 
@@ -186,42 +193,66 @@ void drop_passed_by(const Frame& newer, const std::vector<TrackedVertex>& track,
         });
 }
 
+// The solid triangles of a frame, by their keys.
+class Drawn {
+public:
+    explicit Drawn(const Frame& f) : table_(std::bit_ceil(f.vertices.size() * 2 + 2), 0) {
+        for (const ListType list : {ListType::Opaque, ListType::PunchThrough})
+            for (const Polygon& p : f.lists[static_cast<unsigned>(list)])
+                for (std::uint32_t k = 0; k + 2 < p.count; ++k) {
+                    const Vertex* v = &f.vertices[p.first + k];
+                    const std::uint64_t key = triangle_key({v[0].x, v[1].x, v[2].x}, {v[0].y, v[1].y, v[2].y},
+                                                           {v[0].z, v[1].z, v[2].z}) | 1u;
+                    table_[slot(key)] = key;
+                }
+    }
+    bool contains(std::uint64_t key) const { return table_[slot(key | 1u)] != 0; }
+
+private:
+    std::size_t slot(std::uint64_t key) const {
+        std::size_t h = (key >> 7) & (table_.size() - 1);
+        while (table_[h] != 0 && table_[h] != key) h = (h + 1) & (table_.size() - 1);
+        return h;
+    }
+    std::vector<std::uint64_t> table_;  // 0: free
+};
+
 // What the older frame shows and the newer one no longer draws: the game leaves out what has turned
 // away, left the view or passed the camera since, but half way it is still there, and without it the
 // scenery behind it flashes up. `was` says where the older frame's vertices are in the newer one.
 void add_left_behind(const Frame& older, const Frame& newer, const std::vector<TrackedVertex>& was,
-                     float t, Frame& out) {
-    std::unordered_set<std::uint64_t> drawn;
-    drawn.reserve(newer.vertices.size());
-    for (const ListType list : {ListType::Opaque, ListType::PunchThrough})
-        for (const Polygon& p : newer.lists[static_cast<unsigned>(list)])
-            for (std::uint32_t k = 0; k + 2 < p.count; ++k) {
-                const Vertex* v = &newer.vertices[p.first + k];
-                drawn.insert(triangle_key({v[0].x, v[1].x, v[2].x}, {v[0].y, v[1].y, v[2].y},
-                                          {v[0].z, v[1].z, v[2].z}));
-            }
+                     const Drawn& drawn, float t, Frame& out) {
     Frame extra;
     std::vector<TrackedVertex> places;
     std::vector<double> faces;
+    std::vector<char> gone;
     for (const ListType list : {ListType::Opaque, ListType::PunchThrough}) {
         const auto l = static_cast<unsigned>(list);
-        for (const Polygon& p : older.lists[l]) {
-            if (p.tag == 0 || beyond(&older.vertices[p.first], p.count) != 0)
-                continue;
-            // Only what is followed surely: by number, or with the scenery or a rigid model.
-            bool sure = true, missing = false;
-            for (std::uint32_t v = p.first; v < p.first + p.count; ++v)
-                sure = sure && (was[v].how == Track::Point || was[v].how == Track::Rigid);
-            if (!sure)
-                continue;
-            for (std::uint32_t k = 0; k + 2 < p.count && !missing; ++k) {
-                const TrackedVertex* v = &was[p.first + k];
-                missing = !drawn.contains(triangle_key({v[0].x, v[1].x, v[2].x},
-                                                       {v[0].y, v[1].y, v[2].y},
-                                                       {v[0].z, v[1].z, v[2].z}));
+        gone.assign(older.lists[l].size(), 0);
+        parallel_for(gone.size(), 256, [&](std::size_t from, std::size_t to) {
+            for (std::size_t n = from; n < to; ++n) {
+                const Polygon& p = older.lists[l][n];
+                if (p.tag == 0 || beyond(&older.vertices[p.first], p.count) != 0)
+                    continue;
+                // Only what is followed surely: by number, or with the scenery or a rigid model.
+                bool sure = true, missing = false;
+                for (std::uint32_t v = p.first; v < p.first + p.count; ++v)
+                    sure = sure && (was[v].how == Track::Point || was[v].how == Track::Rigid);
+                if (!sure)
+                    continue;
+                for (std::uint32_t k = 0; k + 2 < p.count && !missing; ++k) {
+                    const TrackedVertex* v = &was[p.first + k];
+                    missing = !drawn.contains(triangle_key({v[0].x, v[1].x, v[2].x},
+                                                           {v[0].y, v[1].y, v[2].y},
+                                                           {v[0].z, v[1].z, v[2].z}));
+                }
+                gone[n] = missing;
             }
-            if (!missing)
+        });
+        for (std::size_t n = 0; n < gone.size(); ++n) {
+            if (!gone[n])
                 continue;
+            const Polygon& p = older.lists[l][n];
             Polygon q = p;
             q.first = static_cast<std::uint32_t>(extra.vertices.size());
             q.draw = static_cast<std::uint32_t>(faces.size());
@@ -257,33 +288,72 @@ void add_left_behind(const Frame& older, const Frame& newer, const std::vector<T
     out.vertices.insert(out.vertices.end(), extra.vertices.begin(), extra.vertices.end());
 }
 
+// The nearest surfaces, solid and see-through, into `out` (640 / Side by 480 / Side squares).
+template <int Side>
+void cover_surfaces(const Frame& f, std::span<Coverage::Point> out) {
+    // In pieces, put together in the order they are drawn in: of two equally near the later wins.
+    const std::size_t kSquares = out.size();
+    std::vector<const Polygon*> solid, clear;
+    for (const ListType list : {ListType::Opaque, ListType::PunchThrough})
+        for (const Polygon& p : f.lists[static_cast<unsigned>(list)]) solid.push_back(&p);
+    for (const Polygon& p : f.lists[static_cast<unsigned>(ListType::Translucent)]) clear.push_back(&p);
+    const auto each = [&](const Polygon& p, auto&& put) {
+        for (std::uint32_t k = 0; k + 2 < p.count; ++k) {
+            const Vertex* v = &f.vertices[p.first + k];
+            squares<Side>({v[0].x, v[1].x, v[2].x}, {v[0].y, v[1].y, v[2].y}, {v[0].z, v[1].z, v[2].z},
+                    (p.isp >> 27) & 3u, (k & 1u) != 0, put);
+        }
+    };
+    struct Part {
+        std::vector<Coverage::Point> at;
+        std::vector<char> reached;
+    };
+    std::vector<Part> parts(std::clamp<std::size_t>(solid.size() / 512, 1, 8));
+    Workers::get().run(parts.size(), [&](std::size_t n) {
+        Part& part = parts[n];
+        part.at.assign(kSquares, {});
+        part.reached.assign(kSquares, 0);
+        for (std::size_t s = solid.size() * n / parts.size(); s < solid.size() * (n + 1) / parts.size(); ++s) {
+            const Polygon& p = *solid[s];
+            each(p, [&](int i, float z) {
+                Coverage::Point& at = part.at[static_cast<std::size_t>(i)];
+                if (z >= at.z) {
+                    at = {z, 0.0f, p.tag * 31u ^ ((p.pcw & 8u) ? p.tcw : 0u), (p.pcw & 0x80u) != 0, false};
+                    part.reached[static_cast<std::size_t>(i)] = 1;
+                }
+            });
+        }
+    });
+    for (const Part& part : parts)
+        for (std::size_t i = 0; i < kSquares; ++i)
+            if (part.reached[i] && part.at[i].z >= out[i].z)
+                out[i] = part.at[i];
+    for (Coverage::Point& p : out) p.front = p.z;
+    // Glass and signs the camera goes through between two pictures would fill the one half way.
+    for (const Polygon* p : clear)
+        each(*p, [&](int i, float z) {
+            float& front = out[static_cast<std::size_t>(i)].front;
+            front = std::max(front, z);
+        });
+}
+
+// A picture looked at sixteen times as closely, for `closer`. Kept with the frame: most are asked twice.
+constexpr int kFine = 4, kFineW = 640 / kFine, kFineH = 480 / kFine;
+const std::vector<Coverage::Point>& fine(const Frame& f) {
+    if (!f.fine_coverage) {
+        auto c = std::make_shared<FineCoverage>();
+        c->at.resize(kFineW * kFineH);
+        cover_surfaces<kFine>(f, c->at);
+        f.fine_coverage = std::move(c);
+    }
+    return f.fine_coverage->at;
+}
+
 }  // namespace
 
 void cover(const Frame& f, Coverage& out) {
     out = Coverage{};
-    for (const ListType list : {ListType::Opaque, ListType::PunchThrough})
-        for (const Polygon& p : f.lists[static_cast<unsigned>(list)])
-            for (std::uint32_t k = 0; k + 2 < p.count; ++k) {
-                const Vertex* v = &f.vertices[p.first + k];
-                squares({v[0].x, v[1].x, v[2].x}, {v[0].y, v[1].y, v[2].y}, {v[0].z, v[1].z, v[2].z},
-                        (p.isp >> 27) & 3u, (k & 1u) != 0, [&](int i, float z) {
-                            Coverage::Point& at = out.at[static_cast<std::size_t>(i)];
-                            if (z >= at.z)
-                                at = {z, 0.0f, p.tag * 31u ^ ((p.pcw & 8u) ? p.tcw : 0u), (p.pcw & 0x80u) != 0,
-                                      false};
-                        });
-            }
-    for (Coverage::Point& p : out.at) p.front = p.z;
-    // Glass and signs the camera goes through between two pictures would fill the one half way.
-    for (const Polygon& p : f.lists[static_cast<unsigned>(ListType::Translucent)])
-        for (std::uint32_t k = 0; k + 2 < p.count; ++k) {
-            const Vertex* v = &f.vertices[p.first + k];
-            squares({v[0].x, v[1].x, v[2].x}, {v[0].y, v[1].y, v[2].y}, {v[0].z, v[1].z, v[2].z},
-                    (p.isp >> 27) & 3u, (k & 1u) != 0, [&](int i, float z) {
-                        float& front = out.at[static_cast<std::size_t>(i)].front;
-                        front = std::max(front, z);
-                    });
-        }
+    cover_surfaces<16>(f, out.at);
     // Shadow volumes, counted as the renderer does (Renderer::draw_modifier_volumes).
     std::array<bool, Coverage::kW * Coverage::kH> inside{}, listed{};
     std::vector<std::uint16_t> touched;  // squares this volume has reached
@@ -292,7 +362,7 @@ void cover(const Frame& f, Coverage& out) {
         if (m.translucent)
             continue;
         const unsigned mode = m.isp >> 29;
-        squares(m.x, m.y, m.z, (m.isp >> 27) & 3u, false,
+        squares<16>(m.x, m.y, m.z, (m.isp >> 27) & 3u, false,
                 [&](int i, float z) {
                     const auto at = static_cast<std::size_t>(i);
                     if (z <= out.at[at].z || !out.at[at].takes_shadow)
@@ -343,10 +413,50 @@ void compare(const Coverage& a, const Coverage& mid, const Coverage& b, float& s
     shadow = static_cast<float>(dark) / (Coverage::kW * Coverage::kH);
 }
 
+// Through a grating (a railway deck of slats and gaps) the middle of a square hits a slat in one picture
+// and the street below in the next: `compare` then finds surfaces "in neither", though both show them
+// beside it. So before a picture is given up, each such square is looked for among all that the two show
+// near there: the same surface, about as far away.
+float closer(const Frame& a, const Coverage& mid, const Frame& b, const Coverage& ca, const Coverage& cb,
+             int reach) {
+    auto other = std::async(std::launch::async, [&a] { fine(a); });
+    const std::vector<Coverage::Point>& fb = fine(b);
+    other.wait();
+    const std::vector<Coverage::Point>& fa = fine(a);
+    constexpr int kPer = 16 / kFine;
+    const auto about = [](float x, float y) { return x >= y * 0.8f && x <= y * 1.25f; };
+    int strange = 0;
+    for (int r = 0; r < Coverage::kH; ++r)
+        for (int c = 0; c < Coverage::kW; ++c) {
+            const auto i = static_cast<std::size_t>(r * Coverage::kW + c);
+            const Coverage::Point& m = mid.at[i];
+            const auto like = [&](const Coverage::Point& p) {
+                return p.what == m.what && about(m.z, p.z) && about(m.front, p.front);
+            };
+            if (like(ca.at[i]) || like(cb.at[i]))
+                continue;
+            bool found = false;
+            const int y0 = std::max(0, (r - reach) * kPer), y1 = std::min(kFineH, (r + reach + 1) * kPer);
+            const int x0 = std::max(0, (c - reach) * kPer), x1 = std::min(kFineW, (c + reach + 1) * kPer);
+            for (const auto* n : {&fa, &fb})
+                for (int y = y0; y < y1 && !found; ++y)
+                    for (int x = x0; x < x1 && !found; ++x)
+                        found = like((*n)[static_cast<std::size_t>(y * kFineW + x)]);
+            strange += !found;
+        }
+    return static_cast<float>(strange) / (Coverage::kW * Coverage::kH);
+}
+
 bool blend_frames(const Frame& older, const Frame& newer, const BlendOptions& opt,
                   std::vector<StripPair>& pairs, Frame& out, BlendStats& stats) {
-    out = newer;
+    const auto began = std::chrono::steady_clock::now();
     stats = BlendStats{};
+    const auto step = [&](unsigned n) {
+        stats.step_ms[n] = std::chrono::duration<float, std::milli>(
+                               std::chrono::steady_clock::now() - began).count();
+    };
+    out = newer;
+    step(0);
     if (has_tags(newer) && has_tags(older)) {
         static thread_local std::vector<TrackedVertex> track;
         static thread_local std::vector<float> moves;
@@ -368,9 +478,13 @@ bool blend_frames(const Frame& older, const Frame& newer, const BlendOptions& op
         };
         // What the newer frame shows is needed further down and depends on nothing.
         auto newer_seen = std::async(std::launch::async, [&newer, &seen_in] { seen_in(newer); });
+        std::optional<Drawn> drawn;
+        auto newer_drawn = std::async(std::launch::async, [&newer, &drawn] { drawn.emplace(newer); });
         track_vertices(older, newer, track, stats.track);
         other.wait();
         newer_seen.wait();
+        newer_drawn.wait();
+        step(1);
         const TrackStats& t = stats.track;
         stats.match.vertices_b = t.vertices;
         stats.match.matched_vertices = t.point + t.strip + t.rigid + t.shared + t.near_;
@@ -408,12 +522,16 @@ bool blend_frames(const Frame& older, const Frame& newer, const BlendOptions& op
         }
         drop_passed_by(newer, track, out);  // first: blending cuts strips and renumbers their corners
         blend_tracked(out, track, opt.t);
-        add_left_behind(older, newer, was, opt.t, out);
+        step(2);
+        add_left_behind(older, newer, was, *drawn, opt.t, out);
+        step(3);
         blend_modifiers(out, newer, older, stats.track, opt.t);
+        step(4);
         static thread_local Coverage mid;
         cover(out, mid);
         compare(seen_in(older), mid, seen_in(newer), stats.strange, stats.strange_shadow,
                 2 + std::min(2, static_cast<int>(stats.median_motion / 24.0f)));
+        step(5);
         // Thin things fall between the squares' centres when the view moves fast: allow more then.
         const float looser = 1.0f + static_cast<float>(stats.median_motion) / 24.0f;
         // A volume right at the camera can go wrong half way. The older frame's volumes, moved
@@ -434,6 +552,14 @@ bool blend_frames(const Frame& older, const Frame& newer, const BlendOptions& op
             } else {
                 std::swap(first, out.modifiers);
             }
+        }
+        if (stats.strange > opt.strange_share * looser &&
+            stats.strange_shadow <= opt.strange_shadow_share * looser) {
+            stats.strange = std::min(stats.strange,
+                                     closer(older, mid, newer, seen_in(older), seen_in(newer),
+                                            2 + std::min(2, static_cast<int>(stats.median_motion / 24.0f))));
+            stats.looked_closer = true;
+            step(5);
         }
         if (stats.strange > opt.strange_share * looser ||
             stats.strange_shadow > opt.strange_shadow_share * looser) {

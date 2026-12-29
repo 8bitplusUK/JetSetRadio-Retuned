@@ -99,6 +99,7 @@ struct FrameTags {
 };
 
 struct Coverage;  // interpolate.h
+struct FineCoverage;
 struct Frame {
     std::vector<Vertex> vertices;
     std::array<std::vector<Polygon>, kListCount> lists;
@@ -109,6 +110,7 @@ struct Frame {
     float min_z = 0, max_z = 0;
     // What is seen where, worked out when a blended picture is checked against this one.
     mutable std::shared_ptr<const Coverage> coverage;
+    mutable std::shared_ptr<const FineCoverage> fine_coverage;
     // Diagnostics, and what the headless tests assert on.
     std::uint32_t strips = 0, sprites = 0, dropped_vertices = 0, unknown_parameters = 0;
 

@@ -224,6 +224,26 @@ private:
     std::string path_;
 };
 
+// A memory card and a vibration pack in one socket (dreamcomp addition). A controller has two
+// sockets and games look in no others, so a second card would leave the pack nowhere to go. It
+// describes itself as a plain card: Jet Set Radio's library does not open one that names vibration
+// too. So the port has to tell its game that the pack is there (`plugged`; Jet Set Radio does it in
+// the library's own check); without that the game plays on without vibration.
+class CardWithPack final : public Device {
+public:
+    CardWithPack(std::unique_ptr<MemoryCard> c, std::unique_ptr<VibrationPack> p)
+        : card(std::move(c)), pack(std::move(p)) {
+        plugged = true;
+    }
+    ~CardWithPack() override { plugged = false; }
+    static inline bool plugged = false;
+    std::uint32_t functions() const noexcept override { return card->functions(); }
+    Reply handle(std::uint8_t command, const std::uint32_t* args, std::size_t nwords,
+                 Payload& out) override;
+    std::unique_ptr<MemoryCard> card;
+    std::unique_ptr<VibrationPack> pack;
+};
+
 class Bus final : public mem::MmioHandler {
 public:
     static constexpr std::uint32_t kBase = 0x005F6C00u, kEnd = 0x005F6D00u;

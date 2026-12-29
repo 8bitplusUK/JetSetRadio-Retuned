@@ -41,7 +41,7 @@ reproduce with the default, `latency=low`, `fps=120` or `frame_timing=exact`.
 |---|---|---|
 | General | Rumble strength (slider, 0 = off), Frame rate (Auto/120/60), Frame timing (Match display / Exact 59.94 Hz; docs/PACING.md), About (credits; opens the read-me) | rumble live; frame rate next start |
 | Controls | RecompFrontend's layout, below | bindings: at once |
-| Graphics | Resolution 1–8×, Anti-aliasing (Off / Smooth edges, setting `aa`), Outlines (`PortInfo::outline`: Original to 3x, setting `outline`), Frame rate (ports with `draw_tags`: Original 30 / Smooth 60, setting `smooth60`, live; other ports: `fps`), Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
+| Graphics | Resolution 1–8×, Anti-aliasing (Off / Smooth edges, setting `aa`), Outlines (`PortInfo::outline`: Original to 3x, setting `outline`), Frame rate (ports with `draw_tags`: Original 30 / Smooth 60, and Redraw 60 with `PortInfo::redraw60`; setting `smooth60` = `false` / `true` / `redraw`, live; other ports: `fps`), Aspect ratio (Original / Expanded, as in the N64 recomps; Expanded only with `PortInfo::widescreen`), Window mode, Render GPU (Automatic, then each graphics card; only with more than one; setting `gpu` = `auto` or the name), Latency (Standard / Low; Windows only; docs/PACING.md), HUD layout (Original = 4:3 centred / Expanded = anchored to the edges; never stretched; with `PortInfo::hud`) | aspect, window mode, HUD live; resolution next start |
 
 **Aspect ratio.** `aspect = original`: the console's 4:3 picture, black bars when the window is
 wider or taller, never stretched. `aspect = expanded`: the game's view is widened to the window's
@@ -102,7 +102,7 @@ containers) in regions: launcher list; panel tab bar, rows, footer; dialog butto
 ## Settings keys
 
 `disc`, `scale`, `aspect` (`original`/`expanded`), `fullscreen`, `fps`, `frame_timing` (`display`/`exact`), `latency` (`standard`/`low`), `rumble`, `camera_stick`, `camera_speed` (percent), `camera_invert_x`, `camera_invert_y` (Controls page, only with `PortInfo::camera_stick`; live), `volume`, `clip`, `hud_fix`,
-`hud_layout`, `texture_pack`, `dump_textures`, `mods` (ARCHITECTURE.md § Settings).
+`hud_layout`, `picture_folder` (last folder a picture was chosen from), `texture_pack`, `dump_textures`, `mods` (ARCHITECTURE.md § Settings).
 
 ## How it is built
 
@@ -138,7 +138,7 @@ over 20 ms 48 -> 4 after moving RmlUi off the game thread (the rest: first open,
 
 | Variable | Where | Effect |
 |---|---|---|
-| `DREAMCOMP_LAUNCHER_KEYS="down,enter,pad:a,click:<id>,shot:<png>,..."` | launcher window | scripted input through the real handlers, 150 ms apart; quits 1.5 s after the last |
+| `DREAMCOMP_LAUNCHER_KEYS="down,enter,pad:a,click:<id>,shot:<png>,drop:<file>,drag:<id>:<dx>:<dy>,..."` | launcher window | scripted input through the real handlers, 150 ms apart; quits 1.5 s after the last |
 | `DREAMCOMP_OVERLAY_KEYS="@FRAME,esc,wait,shot:<png>,pad:rb,click:<id>,drag:<id>:<dx>:<dy>,space,..."` | in game | from guest frame FRAME, pushes SDL events into the window's queue (same path as real input); `shot:` writes the composited frame; `select:<id>:<value>` sets a dropdown as if chosen (HUD list `sel-N`); keys include `f1`, `f2`; `drag:` presses 20 px inside the element's top-left corner and releases dx, dy context pixels away (the HUD editor's panel: `drag:panel:600:-250`). Note: a `shot:` right after a click once showed a different 3D frame than later shots of the same pause (test path only; unexplained) |
 | `DREAMCOMP_LAUNCHER_DRAFT="scale=4;mods=a,b"`, `DREAMCOMP_LAUNCHER_PADS="Name;Name"`, `DREAMCOMP_LAUNCHER_FOCUS=<id>` | screenshots | unapplied values, stand-in pads, focus |
 | `DREAMCOMP_OVERLAY_PROFILE=1` | in game | composite / render times every 2 s |
@@ -200,3 +200,28 @@ executable's sources (CMake compiles `.rc` with the MSVC/clang-cl toolchains).
   follow connection order. No per-player profiles.
 - Gamepad navigation verified with synthetic SDL events only, not a physical pad; input blocking
   while the panel is open is verified by code path, not with a held physical key.
+
+## A port's own list (`dreamcomp/list_page.h`)
+
+A port can show a list in the menu's style, for a choice the game itself has no screen for.
+
+* `frontend::show_list(ListPage)`, on the guest thread: heading and rows (`id`, title, button text, help, on).
+  The game is paused while it is up. A row with `on = false` is shown but cannot be chosen.
+* `frontend::list_answer(id)`, once per vblank: true once when the player has answered. An empty `id` means
+  the list was closed. Without a window (headless) or without the frontend it is answered as closed at once.
+* Row elements are `k-<id>`, the panel has the class `list`: style it in the port's `port.rcss`.
+* First user: Jet Set Radio's Explore Modes (hook `explore_slot`).
+
+## Picture import (`dreamcomp/picture_import.h`)
+
+A port that sets `PortInfo::pictures` gets an entry in the launcher (not in the in-game menu) that turns the player's
+picture files into files on the memory card.
+
+* The port gives the sizes and three functions: `list` (what is on the card), `make` (picture to card file) and `add`.
+* `src/picture.cpp`: loading (Windows' own decoders, camera rotation applied, large pictures scaled down), cutting a plain
+  background from the edges inwards, placing (fill / whole / stretch, zoom, shift), a baseline JPEG writer.
+* `src/card.cpp`: `CardImage`, the 128 KB card file. Written to a temporary file, then renamed. The card as it was goes to
+  `card-backups` beside it first (newest ten; within one second only the first).
+* Page: `src/frontend/menu_pictures.cpp`; preview and thumbnails are files in memory (`mem-...`). RmlUi caches a texture
+  under its full path, so `forget()` looks the path up before releasing it.
+* Tests: `dreamcomp_picture_tests <scratch folder>`. First user: Jet Set Radio (`src/graffiti.cpp`).

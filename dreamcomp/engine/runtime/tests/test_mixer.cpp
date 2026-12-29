@@ -3,6 +3,9 @@
 // idles on an empty programme, and the mix is deterministic.
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <random>
+#include <vector>
 
 #include "dream/runtime/aica/aica.h"
 #include "dream/runtime/system.h"
@@ -119,4 +122,70 @@ TEST_CASE("mixer: identical inputs give identical output") {
         b.aica.sample_tick();
         REQUIRE(a.aica.last_left == b.aica.last_left);
     }
+}
+
+TEST_CASE("mixer: the DSP's fast steps leave exactly what the plain ones leave") {
+    // Random programmes, coefficients, inputs and ring buffers through both, sample by sample.
+    using dream::aica::Mixer;
+    std::mt19937 rnd(20261228);
+    struct Side {
+        std::vector<std::uint8_t> regs = std::vector<std::uint8_t>(0x8000);
+        std::vector<std::uint8_t> ram = std::vector<std::uint8_t>(0x200000);
+        Mixer mixer{regs.data(), ram.data()};
+    };
+    Side plain, fast;
+    plain.mixer.plain_dsp = true;
+    fast.mixer.plain_dsp = false;
+    for (std::size_t i = 0; i < plain.ram.size(); ++i)
+        plain.ram[i] = fast.ram[i] = static_cast<std::uint8_t>(rnd());
+    const auto put = [&](std::uint32_t at, std::uint32_t v) {
+        for (Side* s : {&plain, &fast}) {
+            s->regs[at] = static_cast<std::uint8_t>(v);
+            s->regs[at + 1] = static_cast<std::uint8_t>(v >> 8);
+        }
+    };
+    bool same = true;
+    unsigned wrote = 0;
+    for (int programme = 0; programme < 3000 && same; ++programme) {
+        const unsigned steps = 1 + rnd() % 128, empty = rnd() % 4, busy = rnd() % 3;
+        for (unsigned i = 0; i < 128; ++i) {
+            const bool none = i >= steps || (empty == 0 && rnd() % 3 == 0);
+            for (unsigned k = 0; k < 4; ++k) {
+                std::uint32_t v = rnd() & 0xFFFFu;
+                if (busy == 0)
+                    v &= rnd();  // fewer things at once, as real programmes have
+                put(0x3400 + (i * 4 + k) * 4, none ? 0 : v);
+            }
+            put(0x3000 + i * 4, rnd());
+        }
+        for (unsigned i = 0; i < 64; ++i) put(0x3200 + i * 4, rnd());
+        for (unsigned i = 0; i < 2; ++i) put(0x35C0 + 0x1000 + i * 4, rnd());
+        put(0x2804, rnd() & 0x6FFFu);
+        for (Side* s : {&plain, &fast}) {
+            s->mixer.ring_buffer_written();
+            s->mixer.dsp_program_written();
+        }
+        for (int sample = 0; sample < 12; ++sample) {
+            for (unsigned i = 0; i < 16; ++i) {
+                const std::uint32_t lo = rnd(), hi = rnd();
+                for (Side* s : {&plain, &fast}) {
+                    s->mixer.dsp_state_write(0x4500 + i * 8, lo, 2);
+                    s->mixer.dsp_state_write(0x4504 + i * 8, hi, 2);
+                }
+            }
+            const auto before = fast.regs;
+            plain.mixer.dsp_step();
+            fast.mixer.dsp_step();
+            wrote += before != fast.regs;
+        }
+        same = plain.regs == fast.regs;
+        for (std::uint32_t at = 0x4000; at < 0x4580; at += 4)
+            same = same && plain.mixer.dsp_state_read(at, 2) == fast.mixer.dsp_state_read(at, 2);
+        if (programme % 50 == 49 || !same)
+            same = same && plain.ram == fast.ram;
+        CHECK(plain.mixer.dsp_running() == fast.mixer.dsp_running());
+    }
+    CHECK(same);
+    CHECK(plain.ram == fast.ram);
+    CHECK(wrote > 5000);  // the programmes do reach the effect outputs
 }

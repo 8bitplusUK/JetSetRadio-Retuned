@@ -118,9 +118,10 @@ public:
         }
         context_->SetDensityIndependentPixelRatio(static_cast<float>(h) / 720.0f);
 
-        UiConfig cfg{ctx_.settings, ctx_.port, ctx_.config, ctx_.exe_dir, ctx_.version};
+        UiConfig cfg{ctx_.settings, ctx_.port, ctx_.config, ctx_.exe_dir, ctx_.version, ctx_.card};
         UiHost host;
         host.pick_disc = [this] { pick_disc(); };
+        host.pick_picture = [this] { pick_picture(); };
         host.start = [this] {
             std::printf("launcher: start game\n");
             outcome_ = Outcome::Start;
@@ -173,6 +174,25 @@ public:
                                start.empty() ? nullptr : start.c_str(), false);
     }
 
+    void pick_picture() {
+        static const SDL_DialogFileFilter filters[] = {
+            {"Pictures (*.png, *.jpg, *.bmp, *.gif, *.webp, *.tif)", "png;jpg;jpeg;jfif;bmp;gif;webp;tif;tiff;heic;avif"},
+            {"All files", "*"}};
+        const std::string start = ctx_.settings->get("picture_folder");
+        SDL_ShowOpenFileDialog(dialog_done, &picture_dialog_, window_, filters, 2,
+                               start.empty() ? nullptr : start.c_str(), false);
+    }
+
+    // What a file dialog answered since the last call.
+    static bool answered(DialogResult& d, std::string& path) {
+        std::lock_guard<std::mutex> lock(d.m);
+        if (!d.ready)
+            return false;
+        d.ready = false;
+        path = d.path;
+        return true;
+    }
+
     bool map_mouse(float wx, float wy, float& cx, float& cy) const {
         const float d = SDL_GetWindowPixelDensity(window_);
         cx = wx * d;
@@ -203,6 +223,10 @@ public:
                     break;
                 }
             break;
+        case SDL_EVENT_DROP_FILE:
+            if (ev.drop.data)
+                ui_->picture_dropped(ev.drop.data);
+            return;
         default: break;
         }
         ui_->handle(ev, [this](float x, float y, float& cx, float& cy) {
@@ -217,7 +241,7 @@ public:
         render_->EndFrame();
     }
 
-    // Test aid: DREAMCOMP_LAUNCHER_KEYS="down,enter,pad:a,click:<id>,shot:<png>,..." — one every
+    // Test aid: DREAMCOMP_LAUNCHER_KEYS="down,enter,pad:a,click:<id>,drop:<file>,drag:<id>:<dx>:<dy>,shot:<png>,..." — one every
     // 150 ms through the same handlers as real input; quits 1.5 s after the last one.
     void scripted_input() {
         if (script_.empty() && script_at_ == 0)
@@ -238,6 +262,34 @@ public:
             std::string err;
             if (!capture(std::filesystem::u8path(k.substr(5)), &err))
                 std::fprintf(stderr, "launcher: %s\n", err.c_str());
+        } else if (k.rfind("drop:", 0) == 0) {  // drop:<file>, as if dragged onto the window
+            SDL_Event e{};
+            e.type = SDL_EVENT_DROP_FILE;
+            const std::string file = u8_path(std::filesystem::path(k.substr(5)));  // the environment is ANSI
+            e.drop.data = file.c_str();
+            handle(e);
+        } else if (k.rfind("drag:", 0) == 0) {  // drag:<id>:<dx>:<dy>, pixels from its middle
+            const auto c1 = k.find(':', 5), c2 = c1 == std::string::npos ? c1 : k.find(':', c1 + 1);
+            Rml::Element* el = c2 == std::string::npos ? nullptr : ui_->element(k.substr(5, c1 - 5));
+            if (el) {
+                const Rml::Vector2f at = el->GetAbsoluteOffset(Rml::BoxArea::Border) + el->GetBox().GetSize(Rml::BoxArea::Border) * 0.5f;
+                const float d = std::max(0.1f, SDL_GetWindowPixelDensity(window_));
+                SDL_Event e{};
+                e.type = SDL_EVENT_MOUSE_MOTION;
+                e.motion.x = at.x / d, e.motion.y = at.y / d;
+                handle(e);
+                SDL_Event b{};
+                b.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+                b.button.button = SDL_BUTTON_LEFT;
+                b.button.down = true;
+                handle(b);
+                e.motion.x += static_cast<float>(std::atof(k.c_str() + c1 + 1));
+                e.motion.y += static_cast<float>(std::atof(k.c_str() + c2 + 1));
+                handle(e);
+                b.type = SDL_EVENT_MOUSE_BUTTON_UP;
+                b.button.down = false;
+                handle(b);
+            }
         } else if (k.rfind("click:", 0) == 0) {
             if (Rml::Element* el = ui_->element(k.substr(6))) {
                 const Rml::Vector2f pos = el->GetAbsoluteOffset(Rml::BoxArea::Border);
@@ -287,17 +339,10 @@ public:
                 while (!done_ && SDL_PollEvent(&ev)) handle(ev);
             }
             std::string picked;
-            bool got = false;
-            {
-                std::lock_guard<std::mutex> lock(dialog_.m);
-                if (dialog_.ready) {
-                    got = true;
-                    picked = dialog_.path;
-                    dialog_.ready = false;
-                }
-            }
-            if (got)
+            if (answered(dialog_, picked))
                 ui_->disc_picked(picked);
+            if (answered(picture_dialog_, picked))
+                ui_->picture_picked(picked);
             ui_->tick();
             if (!done_ && !(ui_->dirty()))
                 scripted_input();
@@ -366,6 +411,8 @@ public:
             screens.push_back(ctx_.tab);
         else
             screens = MenuUi::all_screens();
+        if (ctx_.tab.empty() && ctx_.port && ctx_.port->pictures)
+            screens.push_back("pictures");
         const char* focus_env = std::getenv("DREAMCOMP_LAUNCHER_FOCUS");
         for (const auto& sc : screens) {
             ui_->show(sc);
@@ -392,7 +439,7 @@ public:
 private:
     const LaunchContext& ctx_;
     std::unique_ptr<MenuUi> ui_;
-    DialogResult dialog_;
+    DialogResult dialog_, picture_dialog_;
     std::vector<SDL_Gamepad*> open_pads_;
     std::vector<std::string> script_;
     std::uint64_t script_at_ = 0;

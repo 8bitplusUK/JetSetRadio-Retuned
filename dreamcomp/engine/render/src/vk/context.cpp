@@ -1,8 +1,12 @@
 // See context.h.
 #include "dream/render/vk/context.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace dream::render::vk {
@@ -25,7 +29,62 @@ bool has_extension(const std::vector<VkExtensionProperties>& all, const char* na
     return false;
 }
 
+// Names as graphics_cards() gives them, one per device; empty for a software renderer.
+std::vector<std::string> card_names(const std::vector<VkPhysicalDevice>& devices) {
+    std::vector<std::string> names;
+    std::vector<std::string> seen;
+    for (VkPhysicalDevice d : devices) {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(d, &props);
+        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+            names.emplace_back();
+            continue;
+        }
+        const std::string name = props.deviceName;
+        seen.push_back(name);
+        const auto n = std::count(seen.begin(), seen.end(), name);
+        names.push_back(n > 1 ? name + " (" + std::to_string(n) + ")" : name);
+    }
+    return names;
+}
+
+std::vector<VkPhysicalDevice> devices_of(VkInstance instance) {
+    std::uint32_t count = 0;
+    vkEnumeratePhysicalDevices(instance, &count, nullptr);
+    std::vector<VkPhysicalDevice> devices(count);
+    vkEnumeratePhysicalDevices(instance, &count, devices.data());
+    devices.resize(count);
+    return devices;
+}
+
 }  // namespace
+
+const std::vector<std::string>& graphics_cards() {
+    static const std::vector<std::string> cards = [] {
+        std::vector<std::string> out;
+        VkApplicationInfo app{};
+        app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+        app.pApplicationName = "dream-recomp";
+        app.apiVersion = VK_API_VERSION_1_1;
+        VkInstanceCreateInfo ici{};
+        ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+        ici.pApplicationInfo = &app;
+        VkInstance instance = VK_NULL_HANDLE;
+        if (vkCreateInstance(&ici, nullptr, &instance) != VK_SUCCESS)
+            return out;
+        for (auto& name : card_names(devices_of(instance)))
+            if (!name.empty())
+                out.push_back(std::move(name));
+        vkDestroyInstance(instance, nullptr);
+        return out;
+    }();
+    return cards;
+}
+
+std::string& preferred_card() {
+    static std::string name;
+    return name;
+}
 
 Context::~Context() {
     destroy();
@@ -95,26 +154,36 @@ bool Context::create(const std::vector<const char*>& surface_extensions, bool wa
         }
     }
 
-    if (!pick_device()) {
-        destroy();
-        return false;
+    const std::string wanted = preferred_card();
+    if (pick_device(wanted))
+        return true;
+    if (!wanted.empty()) {
+        std::fprintf(stderr, "window: %s cannot be used (%s): choosing a card\n", wanted.c_str(), error_.c_str());
+        caps_ = {};
+        error_.clear();
+        if (pick_device({}))
+            return true;
     }
-    return true;
+    destroy();
+    return false;
 }
 
-bool Context::pick_device() {
-    std::uint32_t count = 0;
-    vkEnumeratePhysicalDevices(instance_, &count, nullptr);
-    if (count == 0) {
+bool Context::pick_device(const std::string& preferred) {
+    const std::vector<VkPhysicalDevice> devices = devices_of(instance_);
+    if (devices.empty()) {
         error_ = "no Vulkan device";
         return false;
     }
-    std::vector<VkPhysicalDevice> devices(count);
-    vkEnumeratePhysicalDevices(instance_, &count, devices.data());
+    const std::vector<std::string> names = card_names(devices);
+    if (!preferred.empty() && std::find(names.begin(), names.end(), preferred) == names.end()) {
+        error_ = "not found";
+        return false;
+    }
 
     // Prefer a device that can do per-pixel transparency, then a discrete one.
     int best_score = -1;
-    for (VkPhysicalDevice d : devices) {
+    for (std::size_t i = 0; i < devices.size(); ++i) {
+        const VkPhysicalDevice d = devices[i];
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(d, &props);
         VkPhysicalDeviceFeatures features{};
@@ -126,6 +195,12 @@ bool Context::pick_device() {
             score += 2;
         else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
             score += 1;
+        // DREAM_GPU=text (dreamcomp): the card whose name contains it, for measuring on another.
+        if (const char* want = std::getenv("DREAM_GPU");
+            want && *want && std::strstr(props.deviceName, want))
+            score += 1000;
+        if (!preferred.empty() && names[i] == preferred)
+            score += 100;
         if (score > best_score) {
             best_score = score;
             physical_ = d;

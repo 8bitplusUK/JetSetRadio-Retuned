@@ -124,6 +124,19 @@ unsigned System::deliver_pending(sh4::Ctx& c, ::dream::Memory& m) {
 }
 
 void System::on_poll(sh4::Ctx& c, ::dream::Memory& m) {
+    if (held_until) {
+        if (c.cycles >= held_until)
+            throw HeldTooLong{"it does not end"};
+        c.next_event = held_until;
+        return;
+    }
+    if (cheap.divisor > 1) {
+        const std::uint64_t divisor = cheap.divisor;
+        cheap.end(c);
+        on_poll(c, m);
+        cheap.begin(c, divisor);
+        return;
+    }
     if (c.cycles > sched.now())
         sched.advance_to(c.cycles);  // devices raise their interrupts here
     deliver_pending(c, m);
@@ -131,6 +144,8 @@ void System::on_poll(sh4::Ctx& c, ::dream::Memory& m) {
 }
 
 void System::on_trapa(sh4::Ctx& c, ::dream::Memory& m, std::uint32_t imm) {
+    if (held_until)
+        throw HeldTooLong{"a call into the console's system"};
     memory.tra = (imm & 0xFFu) << 2;
     memory.expevt = 0x160;
     ++traps_taken;

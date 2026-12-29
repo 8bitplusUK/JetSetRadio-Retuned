@@ -11,6 +11,7 @@ add_executable(dream_runtime_tests
   test_memcard.cpp
   test_pvr.cpp
   test_arm7.cpp
+  test_extra_pass.cpp
   test_mixer.cpp
   test_g2dma.cpp
   test_sysblock.cpp

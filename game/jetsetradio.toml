@@ -144,6 +144,9 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
 0x8C01F89C = "camera_snap@entry"
 0x8C0204F8 = "camera_reset@entry"
 0x8C027D30 = "live_pad@entry"
+# The draw pass, for running it once more (Redrawn 60, 2026-12-29).
+0x8C0B34D0 = "draw_pass@entry"
+0x8C0B3018 = "update_pass@entry"
 # Draw tags for `smooth60` (2026-12-22): the task being drawn, from the matrix push / pop around its
 # draw function, and the four library functions that draw one model (model in r4).
 0x8C27A558 = "draw_push@entry"
@@ -161,6 +164,23 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
 # A skips each start-up screen (2026-12-23, docs/GAME-INTERNALS.md "Start-up screens").
 0x8C01751C = "sega_screen@entry"
 0x8C024B6C = "notice_screens@entry"
-# Grind City (2026-12-26)
-0x8C03E4B8 = "nearest_spot@entry"  # stage 4: an endless loop (see the hook)
 0x8C015B68 = "title_character"  # shuffles the title's character: really at random
+0x8C02063C = "camera_show@entry"  # every camera, on its way to the picture
+0x8C0E156C = "explore_slot@entry"  # the garage's Internet screen: Explore Modes instead
+0x8C0199B4 = "player_step@entry"  # City Explore: the camera flies, the player waits
+0x8C0301E8 = "leave_stage@entry"  # City Explore: an exit does not end the stage
+0x8C0B0870 = "rumble@entry"  # City Explore: no vibration
+0x8C28AF84 = "pack_there@entry"  # vibration with a second memory card in socket 2
+0x8C02D604 = "voice_message@entry"  # City Explore: no police radio
+0x8C05E0CC = "drop_district@entry"  # City Explore: a district's textures stay
+0x8C221AE0 = "texture_room@entry"  # City Explore: textures behind the console's video memory
+0x8C229628 = "texture_free@entry"
+0x8C035174 = "opening_map"  # City Explore: the map a Jet Tech stage begins with, closed
+0x8C0B90D4 = "arrow_draw@entry"  # City Explore: a graffiti spot without its arrow
+# Idle skip (2026-12-28, dreamcomp docs/HOOKS.md): the empty callback of the loop that waits for the
+# next picture (0x8C227A58, inside 0x8C227900).
+0x8C225B50 = "idle_wait@entry"
+0x8C0C32C8 = "model_distance@entry"  # City Explore: always the detailed model
+0x8C0C2BF4 = "zone_tests@entry"  # City Explore: the zone lists back as the game has them
+0x8C0FDDA4 = "city_tint@entry"  # Grind City: the tint in the wrong list (see the hook)
+0x8C03E4B8 = "nearest_spot@entry"  # stage 4: an endless loop (see the hook)

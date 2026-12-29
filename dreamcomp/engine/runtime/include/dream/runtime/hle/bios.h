@@ -58,6 +58,8 @@ public:
     // Statistics for the run report.
     std::map<std::string, std::uint64_t> counts;
     std::uint64_t sectors_read = 0;
+    // dreamcomp: the drive, this many times as fast for large reads. For a port that loads more than the game.
+    static inline std::uint32_t disc_speed = 1;
 
     // Syscall implementations (public for tests; the handlers call them).
     void sys_system(sh4::Ctx& c, ::dream::Memory& m);

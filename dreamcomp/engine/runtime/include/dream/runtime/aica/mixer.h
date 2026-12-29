@@ -78,6 +78,11 @@ public:
             std::uint8_t tra, twa, ira, iwa, ewa, masa, ysel, shift;
             std::uint16_t flags;  // the kOp* bits below
         } ops[128];
+        // The same steps with everything that does not change from sample to sample worked out:
+        // which sum a step makes (kNoSum when nothing reads it) and what else it does (kDo*).
+        struct Fast {
+            std::uint8_t sum, extra;
+        } fast[128];
     };
     enum : std::uint16_t {
         kOpNop = 1u << 0,  // all four words zero
@@ -87,6 +92,11 @@ public:
         kOpTable = 1u << 13, kOpAdreb = 1u << 14, kOpNxadr = 1u << 15,
     };
 
+    // Runs the DSP step by step as the hardware describes it instead of through DspState::fast:
+    // same results, slower. For the tests and for comparing (DREAM_PLAIN_DSP=1).
+    bool plain_dsp = false;
+    void dsp_step();
+
     struct Channel;  // defined in mixer.cpp
 
 private:
@@ -94,7 +104,9 @@ private:
     std::uint8_t* aram_;
     Channel* chans_;  // 64, allocated by the constructor
     DspState dsp_{};
-    void dsp_step();
+    void dsp_decode();
+    void dsp_run_plain();
+    void dsp_run_fast();
     void channels_init();
     void channels_free();
 };

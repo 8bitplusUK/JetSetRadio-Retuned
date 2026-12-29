@@ -210,6 +210,29 @@ TEST_CASE("coverage: nearest surface, shadow, and what neither neighbour shows")
     CHECK(shadow > 0.9f);
 }
 
+TEST_CASE("coverage: a grating is not taken for a flash, a real stranger is") {
+    // Slats 5 wide, 48 apart, over a floor: a square's middle meets one in the middle picture only.
+    const auto deck = [](float shift) {
+        Frame f;
+        quad(f, 0, 0, 640, 480, 0.1f, 1);
+        for (int n = 0; n < 13; ++n) {
+            const float x = 48.0f * static_cast<float>(n) + shift;
+            quad(f, x, 0, x + 5, 480, 0.5f, 2);
+        }
+        return f;
+    };
+    Frame a = deck(0), half = deck(6), b = deck(12), odd = half;
+    quad(odd, 0, 0, 320, 480, 0.8f, 3);
+    static Coverage ca, mid, cb;
+    cover(a, ca), cover(half, mid), cover(b, cb);
+    float surface = 0, shadow = 0;
+    compare(ca, mid, cb, surface, shadow);
+    CHECK(surface > 0.2f);
+    CHECK(closer(a, mid, b, ca, cb) == 0.0f);
+    cover(odd, mid);
+    CHECK(closer(a, mid, b, ca, cb) > 0.45f);
+}
+
 TEST_CASE("blend: shadow volumes go with the camera") {
     Frame f;
     ModifierTriangle m;
@@ -436,6 +459,39 @@ TEST_CASE("track: things that drift by less than a pixel do not pull the camera 
     REQUIRE(s.camera);
     CHECK(s.travel == doctest::Approx(kAhead).epsilon(0.002));
     CHECK(s.turn < 0.002f);
+}
+
+TEST_CASE("track: distant trains that come nearer do not pull the camera off") {
+    Frame a, b;
+    a.draws = b.draws = {{}};
+    // The camera only turns. A quarter of the things are trains far away: they come 4 units nearer, which
+    // hardly shows on the screen.
+    constexpr double kTurn = 0.035, kFocal = 417.0;
+    for (std::uint32_t n = 0; n < 24; ++n)
+        for (Frame* f : {&a, &b}) {
+            const auto first = static_cast<std::uint32_t>(f->points.size());
+            const bool train = n % 4 == 0;
+            for (int k = 0; k < 6; ++k) {
+                double w = train ? 900.0 + 60.0 * n + 9.0 * k : 60.0 + 23.0 * (n * 7 % 24) + 5.0 * k;
+                double x = (train ? 0.001 * n + 0.01 * (k & 1) : -0.6 + 0.05 * n + 0.03 * (k & 1)) * w;
+                const double y = (train ? 0.005 * (k >> 1) : -0.4 + 0.15 * (n % 6) + 0.05 * (k >> 1)) * w;
+                if (f == &b) {
+                    if (train)
+                        w -= 4.0;
+                    const double turned = x * std::cos(kTurn) - w * std::sin(kTurn);
+                    w = x * std::sin(kTurn) + w * std::cos(kTurn);
+                    x = turned;
+                }
+                f->points.push_back({static_cast<float>(320.0 + kFocal * x / w),
+                                     static_cast<float>(240.0 + kFocal * y / w), static_cast<float>(1.0 / w)});
+            }
+            f->draws.push_back({100 + n, first, 6});
+        }
+    std::vector<TrackedVertex> t;
+    TrackStats s;
+    track_vertices(a, b, t, s);
+    REQUIRE(s.camera);
+    CHECK(s.travel < 0.01f);
 }
 
 TEST_CASE("track: an object that has faded in is found in the list it left") {

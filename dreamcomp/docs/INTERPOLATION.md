@@ -85,6 +85,15 @@ All 2,512 blended and 2,586 real pictures of a scripted stage are the same as be
 A remote desktop session offers a slow display (32 Hz here): with vsync the game then runs at about
 half speed; measure with `--present-mode immediate`.
 
+**Very full scenes (2026-12-27).** A whole city in Jet Set Radio's City Explore has up to 75,000
+vertices in a picture. One blend took 30 to 55 ms there, the game waited for it, ran at 0.8x speed and
+the sound ran dry. Now: tracking, moving and the flash check are cut into pieces for several cores
+(`render/parallel.h`; no piece touches another's results, so the picture is the same to the last bit:
+the checksums in `DREAM_INTERP_LOG` are the test), and a blend that is not ready half a frame after it
+is due is left out (`left out as late` in the report) so that the game keeps its speed. Heaviest
+second of a Shibuya tour: 22.3 -> 7.7 ms a blend; worst picture 56 -> 14 ms. Real-time tests:
+`--fast-until FRAME` races to the scene first.
+
 **Switching in play:** host control `set_inbetween`, from the menu's Frame rate row (Original 30 /
 Smooth 60), which replaces the usual one for ports with `draw_tags`.
 
@@ -144,10 +153,48 @@ Traps met, each seen in a picture before it was understood:
 - Cost (2026-12-23): most of a blend was one hash map per draw over 40,000 points; `PointTable` (flat, same
   results to the bit) takes about 40 % off the tracking. Tried without gain on a hybrid processor
   (i7-14700F): keeping the process on the fast cores and out of power throttling.
+- A floor drawn over what is painted on it (owner, 2026-12-27): layers 0.3 % apart in depth, followed in two
+  ways that disagreed a little. (1) A model whose function was interrupted by a thread switch never reached
+  its exit hook, so its points were missing and it followed the camera only: a port must close it at the
+  next model (Jet Set Radio: one in 1,500). (2) The fitted camera motion was off by 0.1 to 1 unit: it is now
+  refitted to the half of the points that agrees best (574 instead of 57 of 1,460 within 0.02 pixels).
+- Choppy ground on the railway (owner, 2026-12-28), two causes. (1) The fitted camera motion was off, by 0.7 units
+  in a typical picture: a point counted as standing still when it was within a pixel of its place, and a distant
+  train that comes nearer is, while being 4 units off in depth and far enough away to pull hardest. Things not
+  followed by number (the deck) then landed 40 pixels off. Closeness counts now, in depth as well (`stray`): of 709
+  pictures with a turning camera that stands still, the fit moved it by more than 0.1 units in 587 before, 18 now.
+  (2) The flash check looks at 40 x 30 points; over slats and gaps it met surfaces its neighbours show, but not at
+  their points. It now looks closer before refusing (`closer` in the log). Refused there: 104 -> 8 of 709. Area of the
+  blended pictures unlike both neighbours: 0.70 % -> 0.007 %. Check: `JSR_CAMERA_LOG` against `travel` in the log.
 - Known and left alone: something that turns about half round between two pictures gets thin half way
   (a person turning on the spot). Drawing it unblended instead was tried and made other pictures worse.
+
+`DREAM_PICTURE_KEEP=FROM:COUNT:PREFIX` keeps the pictures of those vblanks whole (`B` between, `R` real).
 
 To look for flicker: `DREAM_PICTURE_LOG=file` in a windowed run, then `tools/flicker.py file`. It lists
 the shown pictures least like both neighbours. Fast turns and things passing close by score too: look
 at the pictures before believing a number. `DREAM_INTERP_LOG=1` prints one line per picture, `flash` where
 the check turned one down. The log sees what is drawn, not what the display does with it.
+
+## Drawing a scene again (`ExtraPass`, 2026-12-29, experimental)
+
+Instead of blending two finished pictures, a port can have the game draw a scene a second time. From an entry
+hook on the game's draw function it calls `ExtraPass::get().run(c, fn, prepare, collect)` (`runtime/extra_pass.h`):
+
+- The clock and interrupts are held; a function that waits for either, or makes a system call, is stopped.
+- What goes to the TA lands in `list`, with its labels in `tags`. Lists the game builds in RAM are copied in
+  `collect`, before memory is put back. Other device writes and stores to video or sound memory are dropped
+  and counted.
+- RAM is put back by copying all of it (about 0.8 ms each way), as are on-chip memory, the store queues and the CPU.
+- State that a port's own hooks keep in C++ is the port's to put back.
+- `prepare` runs before the draw and may write to the guest's RAM too (move everything half a step back): it is undone.
+
+To show the result, the port sets `wanted`, passes each list to `add_list` in `collect`, and sets `ready`. With
+`--inbetween` that picture then takes the place of the blended one. When the port sets no `ready`, the two real pictures are
+blended as usual; for that it must set `draw_tags().keep_points` before the real draw. The first picture after a redrawn one
+has nothing to blend with and is shown twice. `DREAM_INTERP_LOG=1` says for each whether it equals the real one, which it must
+when nothing was moved. Jet Set Radio's use of it: the phase 2 findings in that port's repository.
+
+`expect` and `picture()` compare the caught list with the game's next picture. To prove a port's pass harmless,
+compare `--write-hash` files with and without it: the hash of every store must agree at every vblank. In Jet Set
+Radio the player's path did not show a pass that was left undone; the hash, the sound and the pictures did.

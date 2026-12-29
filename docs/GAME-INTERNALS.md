@@ -65,6 +65,50 @@ Facts about the game, measured by this port, with how each was found.
 | Stage map icons | flat layers of 3D art at 1/w 0.0020, a few 1e-6 apart, opaque list, intensity colour mode with junk (up to 20.0) in the vertex intensity: relies on the hardware saturating it. Scripted: from the garage `a@3960`, map at frame ~4300 (2026-12-22) |
 | Handler table | `jsr @r0` at 0x0C030814 calls through 58 words at 0x8C1769A4 (42 handlers, P1 addresses): all seeded (iteration 6) |
 
+## The player's own graffiti
+
+Saved to the memory card as `JETSET___SMA` / `LAR` / `XLA` (128x128, 256x128, 512x128). Large, read from a file the
+game wrote: 128-byte header, one icon (data from 0x280), a text length and "YOURS", a second text, then just before the
+picture a mask of one bit per pixel (width x height / 8 bytes, lowest bit = leftmost pixel, 1 = painted), a 32-bit
+length, and an ordinary JPEG. The bytes after the JPEG are left over from memory. The same order holds for the other sizes.
+The game draws the design into a texture (ARGB4444, `FB_W_SOF1` bit 24), reads it back from video memory and makes the
+JPEG and the mask from it. Until 1.1.3 the engine did not write such pictures back: black JPEG, empty mask (GitHub issue 1).
+After the header: 32-bit length and "YOURS", 32-bit length and "This is the graffiti that you created.", a 32-bit 0,
+32-bit mask length and mask, 32-bit JPEG length and JPEG (baseline 4:2:0). CRC-16 (0x1021) at 0x46 over 0x280 + data length.
+**Any number of others**: `0x8C0DCA10` also takes every file whose name starts `JETSET___S` / `___L` / `___X` (once: from
+the Internet). They are the yellow **DL** squares after the numbered ones; the list shows 26 card graffiti per size (`0x8C09E53C`).
+The launcher's import writes `JETSET___S01` and so on (`src/graffiti.cpp`), at most 25.
+**The save does not remember a card graffiti**: for one of those `0x8C09E86E` stores number 0 (first of the size) at
+`0x8C10FED4` + 0x3E5 + size, so after a restart it has to be chosen again. Seen by script with an import, saved, then
+restarted. Removing the file is harmless. Scripts: `work/tools-graffiti/`.
+In the list they are green squares marked E after the game's own. Test cards: `work/tools-path/card-with-custom-large.bin`.
+
+## Idle skip
+
+The wait for the next picture is the loop at `0x8C227A58` (inside `0x8C227900`): it calls the empty
+function `0x8C225B50` (pointer at `0x8C32F364`; return address `0x0C227A60`) until the vblank interrupt
+clears `0x8C32F470`, 22 cycles a pass. Hook `idle_wait` lets the clock jump over the empty passes
+(dreamcomp HOOKS.md "Idle skip"); `DREAMCOMP_NO_IDLE_SKIP=1` spins as before. Checked on against off in
+eight scenes (street at 16:9 with Original 30 and Smooth 60, 21:9, title, Poison Jam fight, garage radio,
+pause map, save screen): sound, screenshots, camera path, rivals, blended pictures and card identical.
+Game thread in 30 s of play, i7-14700F: about a fifth less in both modes, at full and at normal speed.
+Not checked: spraying. In Original 30 at normal speed the slowest 1 % of vblanks took 10.5 ms instead of
+9.2 (two runs each): the work is the same, so probably the processor clocks lower when it is less busy.
+
+## Memory cards and vibration
+
+The LOAD and SAVE screens offer both sockets of controller A. Socket 1 is `vmu_a1.bin`; socket 2 is
+`vmu_a2.bin` when that file is beside it, else empty. The vibration pack is in socket 2 as well: the
+vibration task (`0x9FB`, step `0x8C0B0760`) always uses unit 2 (`0x8C0B0868`), the library sends through
+`0x8C28B46A` and first asks `0x8C28AF84` whether a pack is there. Its answer comes from the device's
+own description, and a card that also names vibration is not opened by the backup library. Hook
+`pack_there` therefore answers yes for unit 2 when a second card is in (dreamcomp `CardWithPack`).
+Patterns: `0x8C1CBAB0` (24 pointers), each a list of condition word, length in vblanks; 0 ends it.
+
+Checked by script on copies: load and save on both cards, only the chosen card changes, vibration is
+sent as often as without the second card, and without that file everything is as before. The graffiti
+importer works on card 1 only.
+
 ## Frame rate
 
 The game draws 30 pictures a second on a 60 Hz signal: the owner's 80.7 s session (2026-12-22b) had
@@ -77,6 +121,9 @@ waits two vblanks (`njInitSystem(mode, 0, 2)` at `0x8C0141C0`; count - 1 at `0x8
 wait forced to one vblank the demo's camera reaches the same places at the same step numbers in
 half the time: double speed. The draw pass is not pure either: it writes about 1.4 MB, and running
 it twice changed the demo's camera from step 1616. So 60 pictures are made by blending.
+
+**`smooth60 = redraw`** (menu: "Redraw 60"; 2026-12-29): in the levels the game draws the pictures between itself; how, what
+is moved and what is not: `docs/findings/redrawn-60-phase-2.md`. Code: `src/halfway.cpp`.
 
 **Setting `smooth60`** (default off; menu: Display, Frame rate, "Smooth 60"; dreamcomp `docs/INTERPOLATION.md`). Hooks:
 
@@ -225,26 +272,9 @@ left it. `--rtc-seed` therefore gives the same character every time; `JSR_TITLE_
 **The recorded run is the best test there is of the maths** (2026-12-27): the player's place must equal
 Flycast's to the last bit at every step. Until then our games started with the wrong rounding mode
 (dreamcomp `engine/docs/boot-state.md`), the first step was already off in the last digits and the character ended
-in a wall by the EXIT sign; rivals in races ran with the same wrong sums (another cause as well: "Rivals"). Now 2,258 of 2,258 steps are equal,
-random numbers too, with any character and with `smooth60`. Test: the player's place logged at each vblank here and in
-Flycast (by its `flycast.lua`), compared step by step.
-
-## The player's own graffiti
-
-Saved to the memory card as `JETSET___SMA` / `LAR` / `XLA` (128x128, 256x128, 512x128). Large, read from a file the
-game wrote: 128-byte header, one icon (data from 0x280), a text length and "YOURS", a second text, then just before the
-picture a mask of one bit per pixel (width x height / 8 bytes, lowest bit = leftmost pixel, 1 = painted), a 32-bit
-length, and an ordinary JPEG. The bytes after the JPEG are left over from memory. The same order holds for the other sizes.
-The game draws the design into a texture (ARGB4444, `FB_W_SOF1` bit 24), reads it back from video memory and makes the
-JPEG and the mask from it. Until 1.1.3 the engine did not write such pictures back: black JPEG, empty mask (GitHub issue 1).
-In the list they are green squares marked E after the game's own.
-
-## Grind City (2026-12-26)
-
-- **Stage 4 (Bantam Street) looped while loading**: `0x8C03E4B8` has a count table for stages 0 to 3 and reads
-  the word behind it for stage 4, a saved return address. The console's is `0x8C......` (negative: no loop), ours
-  `0x0C......`. Hook `nearest_spot` answers 0. The general cause stays: the translator emits return addresses
-  without bit 31 (`emit.cpp`, `c.pr = pc + 4`).
+in a wall by the EXIT sign; rivals in races ran with the same wrong sums, and had a second fault of their own ("Rivals" below). Now 2,258 of 2,258 steps are equal,
+random numbers too, with any character and with `smooth60`. Test: `JSR_PATH_LOG=1` here, `work/tools-path/flycast.lua`
+beside a copy of flycast.exe, compared by `cmpath.py`.
 
 ## Rivals (2026-12-27)
 
@@ -258,3 +288,141 @@ step it is.** Rivals that run together push each other a little; one alone keeps
 Test: Poison Jam (stage 1, section 2) with `work/tools-path/save-poison-jam.bin`, `JSR_PATH_LOG=1` (lines `r`),
 `JSR_PLAYER_WAY=file` moves the player along a given route; `flycast-rivals.lua` plays the same fight in Flycast, `cmpr.py`
 compares. As a group all three equal Flycast's within the log's 0.02 units; with the stick held all fight long nothing changes.
+
+## Garage tabs, stages and free camera (survey for the Explore modes, 2026-12-25)
+
+- Garage: the screen to open is dispatched at `0x8C0218B0` (13 cases). Internet is case 7, `0x8C0219A4`, which
+  calls `0x8C0E156C` (task `0x22B`; checked in play, case 5 / `0x8C04B84C` is another screen); here it only shows "You will need to use your browser
+  disc". Scripted: from the garage `right@3960,a@4300`.
+- Stage to load: boot task (`0x6`) +0x7C stage, +0x80 section; load lists `0x8C105708[stage]`, 16 bytes
+  per section. Stages 0-2 have 12 entries, 3 has 4, 4 and 5 have 6, 6 has 1. Loading: boot steps
+  `0x8C015538`, `0x8C0155C8`, `0x8C015640`.
+- Starting a stage without the map and briefing: set boot +0x7C / +0x80, call `0x8C0EF47C` (task 8, the
+  mission record), when task 8 is gone call `0x8C0F0108` (task 9, the stage files), then garage (`0x222`)
+  +0x70 = 12. Without task 9 textures are missing; without task 8 the old record stays and other cities
+  break. Stage 1 is Kogane, stage 2 is Benten (seen in their intro texts). Back to the garage: pause task
+  `0x20` +0x6C = 4 with boot +0xAC = 5 (from the code). Explore uses the pause map's own "Back to the garage".
+- A mission's opening scene is task `0x956` (step `0x8C04F170`): +0x6C = 17 / 18 while it plays; A in a
+  scene marked skippable sets +0x6C = 19 and +0x8C = `*(*0x8C1837E8 + 8)` (`0x8C04F780`). Explore does that in
+  every scene. Pause task `0x20` and clock `0x21` are made when the scene ends. Police radio text: `0x56`.
+- **Stage 4 looped for ever in our build, in normal play too** (found 2026-12-26 with City Explore): `0x8C03E4B8`
+  has a count table for stages 0-3 and reads the word behind it for stage 4: a saved return address. The
+  console's is `0x8C......` (negative: no loop), ours `0x0C......`. Hook `nearest_spot` answers 0. The general
+  cause stays: the translator emits return addresses without bit 31 (`emit.cpp`, `c.pr = pc + 4`).
+- **The blue tint of Grind City belongs to the opening scene** ("two months ago"; task `0xA02`, draw
+  `0x8C0FDDA4`, a sheet over the picture): made about 40 frames after the start, ended by the scene. A skipped
+  scene leaves it on, in the garage and other stages too, so Explore ends it itself. It also turned plain blue:
+  object `0x6BE` leaves the 3D library's control word `0x8C32FA00` at `0x4400`, and bit `0x4000` makes
+  `0x8C276F54` swap the see-through and cut-out lists. Hook `city_tint` clears the bit first. Not a fault of
+  normal play, as first noted here.
+- The opening scene also moves the player in 0,0 1,0 2,0 4,0 5,0 (`kStarts` holds where it leaves them).
+- **Zones**: a stage is cut into zones (`0x8C0C3368` registers them): now `0x8C2E4694`, count `0x8C2E468C`, lists
+  of the zones seen from each at `*0x8C2E4698` (8 bytes an entry, list pointer at +4, ends at -1). Things are
+  loaded and drawn by those lists. Gates (`0x8C0C347C`: callback, table) are upright rectangles; the zone tests
+  are `0x8C0C2BF4`, with the player's place `0x8C2E474C`. Three rings around the camera leave things out: squared
+  radius `0x8C2E45D0`, `0x8C2E45BC`, `0x8C2E45A8`. `0x8C0C32C8` = squared distance from the camera, mostly for
+  choosing the near or the far model.
+- **Exits**: gates and the stage's own script (commands from `0x8C059DD0`) end the stage with
+  `0x8C0301E8(11)` (state of mission task `0x19`); the sign is task `0x5A`.
+- Vibration starts in `0x8C0B0870`, a spoken message in `0x8C02D604`.
+- **Who hunts the player**, by the step of their task (ids are handed out by the mission): made by
+  `0x8C0703F8`; the list is in `end_unwanted`. Traffic is probably `0x8C089B38`, `0x8C08A13C`, `0x8C08A4AC`.
+- 64 functions that only tables point to were not translated until seeds iteration 10 (mostly 3D library).
+- Every camera seen reaches the picture through `0x8C02063C` (r4: position +0, direction +0Ch, view angle
+  +1Ch). Writing it there (hook `camera_show`, test aid `JSR_FLY`) flies the view free of the player;
+  traffic and people go on. Seen in the first Shibuya mission only.
+- From 2,500 units up only the part of the city round the player is there: the rest is probably loaded
+  by the player's place (not traced yet).
+- Files: `STAGE1/2/3/5/6/LAST.AFS` cities, `PLAYER.AFS` 16 characters (`PLAY` + `PTEX`), `ENEMY.AFS` 27
+  model + texture pairs, `MISSIONSET.AFS` 64 layouts (`JMSc`). Models look like Ninja chunk models with
+  absolute addresses. No object names found on the disc.
+
+### Drawing lists
+
+Each picture is built in lists of fixed size in the last 2.2 MB of memory (from `0xAC5E6B40`), set once at
+boot by `0x8C27DE9A`: solid 1,000,000 bytes, solid shadow 600,000, see-through shadow 400,000, cut-out
+200,000 (see-through is not kept). A full solid list means an empty picture. **Directly behind the last list,
+at `0x0C800000`, is the city's texture list** ("PTEX"), and the drawing library does not stop at the end: too much
+in the last list writes vertices over it. That gave wrong textures, and a crash on leaving (owner, 2026-12-27).
+So `draw_model` leaves a model out when a list lacks room for the largest one (`kModelRoom`; not needed since
+the lists have 4 MB each). Limits `0x8C32F5C0/C4/CC/D0`, positions while drawing `0x8C32F7A4/A8/B0/B4`. One picture of a
+whole city needs up to 4 MB (after a quick turn), so while exploring all four lists move to memory behind the
+console's 16 MB, 4 MB each (`split_lists`, engine `DcMemory::extra_ram`, from `0xAD000000`). Before that they
+shared the 2.2 MB, and what did not fit was left out: up to 140 models in a picture, seen as blinking buildings
+(owner, 2026-12-27). The far ring now changes 5 % at a time; it used to fall back at once, which blinked too.
+
+**Paused, for some pictures after, and when an opening scene is skipped, the game does not draw: it sends the
+last picture's lists again**, up to the ends kept at `0x8C330758` (five words, in the order sent). A list
+moved without its contents and end is rubbish, and the drawing library then waits ten vblanks for each later
+picture (mask of finished lists `0x8C32F468` stays at 7, not 1Fh): the owner's freeze in Benten area 2. So
+`set_split` moves contents and ends too, and never while lists are under way.
+
+While exploring, a model's drawing counts an eighth of its processor time (`time_model`, engine `System::cheap`),
+and the graphics chip is charged for 1 MB of lists at most (`Core::render_words_charged`): a whole city took three
+vblanks a picture. The first way, turning the clock back after each model, was refused for 70 to 90 % of them (an
+event had come in between) and stopped for good after eight models that left without the exit hook.
+
+The PC has to keep up too: with everything drawn the owner's game ran at 0.8x speed with the sound running dry
+(`work/play-explore6.log`, 2026-12-27), nearly all of it from the blended pictures of `smooth60` (dreamcomp
+INTERPOLATION.md, "Very full scenes"). The disc runs eight times as fast while exploring (`Bios::disc_speed`), so
+that the other districts arrive sooner.
+
+### City Explore on Jet Tech (2026-12-27)
+
+The owner's choice instead of the story missions: no rivals, hunters or police, and one entry for each city.
+
+- **Section numbers** (boot +0x80): stages 0 to 2 have 0-3 story, 7 Jet Graffiti, **8 Jet Tech**, 9 Jet Crash. Jet Tech
+  is **4** in stages 4 and 5 and **2** in the final stage (3).
+- **Grind City's Jet Tech has no cars, people or trains** (its mission layouts hold none; owner, 2026-12-27). We use
+  section **1** there, which opens the same way and has them: 10 cars, 62 other movers in Bantam Street, a train
+  over the bridge about 25 s after the start.
+- It opens on the map (task `0x1E`, step `0x8C035174`), and pause task and clock are made when a button closes
+  it: `opening_map` presses Start for the visitor and does not draw it.
+- **Episode number**: +0Ch of the mission's record (`*0x8C17F8E0`; read through `0x8C0421D4`). 1 to 20 are the
+  chapters (the pause map loads their contents), 20h Jet Tech in the cities, 1Ah in Bantam Street, 0 in Grind
+  Square and the final stage. **With 0 the pause map has no "Back to the garage"**: we write 20h there.
+  Writing 1 gives millions of bad reads.
+- **District textures**: a city's textures are in slots, loaded by `0x8C05E004` (r5 slot), dropped by
+  `0x8C05E0CC`; states `0x8C2C6B40[slot]` (0 none, 1 coming, 2 there). Scenery of a district that is not loaded is not
+  drawn. Gates load and drop them. Shibuya has 1, 2, 3, Kogane 1 and 2 (0 and 3 are 1 again), Benten 0 and 1; other
+  numbers give bad reads. `load_districts` loads them all, `drop_district` keeps them.
+- **They do not fit in the console's 8 MB of video memory**: Shibuya needs 344 textures and got 327, Benten 346 and
+  342; the ones without room are drawn black. Loading only the nearest worked, but each change in Benten stopped
+  the picture for 98 vblanks. So while exploring, textures go into 8 MB more behind the console's (`texture_room`,
+  `texture_free`, on the library's allocator `0x8C221AE0` and release `0x8C229628`; engine `DcMemory::extra_vram`).
+  The texture's address in a drawing command reaches 16 MB. The game's own heap and normal play are not touched.
+- **Zone by place**: `0x8C0DD7F8` looks a place (`0x8C2E4770`, flag `0x8C2E476C`) up in the stage's volumes
+  (`*0x8C2E477C`: list, count; 56 bytes each, box +0 / +0Ch, district + 1 at +28h, zone at +2Ch) and puts the answer in
+  `0x8C2E4764`. The player's step hands the place over; `follow_zone` gives the camera's. Above the roofs there are
+  no volumes: the nearest one counts. Without it: no ground, black sky, no traffic away from the start.
+- **The player's collision is off** (`0x8C2E619C[1]`, a word per owner, cleared each step): it tests everything
+  between the place of the last real step and here, so the farther the camera flew, the slower (60 to 70 % of the
+  processor time, 3 to 5 vblanks a picture in Shibuya). Very probably slowed the first version as well.
+
+### What City Explore hides
+
+- Cars (steps `0x8C06B360`): not drawn when very near the camera (`0x8C06B950`), so that caller keeps the real
+  distance; with 0 all traffic was invisible.
+- Graffiti arrows, red and green: the call of `0x8C0B90D4` that returns to `0x8C03EC34`, not made. Setting
+  `0x8C2AFA00` ("the game stands still", read by about 70 routines) during the draw hides them too, but a vblank
+  in that moment lost a press of Start now and then.
+- Floating spray cans: steps `0x8C04DEFC` (common, tasks from `0x79E`) and `0x8C0DC0F4` (special, from `0x81E`);
+  the souls to collect: `0x8C0DBCC4`.
+- Rival crews: tasks `0x6B` to `0x6D`, on the player's step; their arrows are part of their own drawing.
+
+## Languages
+
+2026-12-29. JET.BIN follows the console's language setting (flash): English, German, French, Spanish; Italian and Japanese
+come up in English. Text files on the disc have a prefix per language. The save does not hold a language: one card came up in each
+of the four. Setting `language`, from the next start (`PortInfo::languages`, engine `--language`). Checked by script: notice, title
+menu, LOAD, loading, opening story, garage, briefing, pause map. The opening (100 s) has the same recordings in all four, shifted by one sample at most. Not
+checked: later stages, tutorial, graffiti editor, system menu.
+
+French "Chargement en cours" runs off the right edge at 4:3 too.
+
+## The Explore sign
+
+The garage's INTERNET sign (it opens City Explore) is painted over with EXPLORE from our own letter shapes
+(`src/explore_sign.cpp`, `PortInfo::repaints`): a 256x256 picture with the white signs at the sides and a 512x512 one with the selected
+sign, one pair per language. The caption below is text: `*0x8C800348` is the record of the garage's texts, loaded each time the garage opens;
+its first pointer (+0x10) is this line. `explore_caption` replaces it only when it reads exactly as the original.

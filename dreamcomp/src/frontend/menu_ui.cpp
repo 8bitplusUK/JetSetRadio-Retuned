@@ -385,6 +385,8 @@ std::vector<std::string> MenuUi::all_screens() {
 }
 
 std::string MenuUi::screen_name() const {
+    if (panel_ && pic_.open)
+        return pic_.manage ? "pictures/card" : "pictures";
     return panel_ ? std::string("settings/") + kTabs[tab_][0] : std::string("launcher");
 }
 
@@ -393,6 +395,9 @@ void MenuUi::show(const std::string& screen) {
     if (screen.rfind("settings", 0) == 0) {
         const auto slash = screen.find('/');
         open_panel(slash == std::string::npos ? std::string("general") : screen.substr(slash + 1));
+    } else if (screen.rfind("pictures", 0) == 0) {
+        open_pictures();
+        pic_.manage = pic_.open && screen == "pictures/card";
     } else if (mode_ == Mode::Pregame) {
         panel_ = false;
         focus_first_ = true;
@@ -400,7 +405,15 @@ void MenuUi::show(const std::string& screen) {
     }
 }
 
+void MenuUi::open_list(ListPage page) {
+    list_ = std::move(page);
+    open_panel();
+    listing_ = true;
+}
+
 void MenuUi::open_panel(const std::string& tab_in) {
+    listing_ = false;
+    pic_.open = false;
     const std::string tab = console_ && tab_in == "general" ? std::string("graphics") : tab_in;
     for (int i = 0; i < kTabCount; ++i)
         if (tab == kTabs[i][0])
@@ -604,6 +617,8 @@ void MenuUi::radio_step(const std::string& key, int step) {
 }
 
 void MenuUi::select(const std::string& key, const std::string& value) {
+    if (pic_.open && pic_select(key, value))
+        return;
     if (key == "texture_pack")
         toggle(key, value == "true" ? 1 : -1);
     else
@@ -696,6 +711,8 @@ std::string MenuUi::page_launcher() const {
          (ready ? "start" : "load") + "\">" + (ready ? "Start Game" : "Load Game") + "</div>";
     if (!minimal)
         s += "<div id=\"l-controls\" class=\"litem focusable\" act=\"panel:controls\">Controls</div>";
+    if (cfg_.port && cfg_.port->pictures)
+        s += "<div id=\"l-pictures\" class=\"litem focusable\" act=\"pictures\">" + esc(cfg_.port->pictures->label) + "</div>";
     s += "<div id=\"l-settings\" class=\"litem focusable\" act=\"panel:general\">Settings</div>";
     if (!minimal)
         s += "<div id=\"l-mods\" class=\"litem focusable\" act=\"panel:mods\">Mods</div>";
@@ -747,16 +764,41 @@ std::string MenuUi::rows_rumble() {
     return s;
 }
 
+namespace {
+std::vector<Choice> smooth60_choices(bool redraw) {
+    std::vector<Choice> c{{"false", "Original 30"}, {"true", "Smooth 60"}};
+    if (redraw)
+        c.push_back({"redraw", "Redraw 60"});
+    return c;
+}
+std::string smooth60_now(bool redraw, const Draft& d) {
+    if (d.get("smooth60", "false") == "redraw")
+        return redraw ? "redraw" : "true";
+    return d.get_bool("smooth60", false) ? "true" : "false";
+}
+// With three choices the text for all would not fit the box: only the chosen one's then.
+std::string smooth60_help(bool redraw, const std::string& now) {
+    const std::string original = "<b>Original 30</b> shows the game's own 30 pictures a second, as on the "
+                                 "Dreamcast.";
+    const std::string smooth = "<b>Smooth 60</b> adds a picture between every two, so "
+                               "movement looks smoother. The game itself runs exactly as before. Controls "
+                               "respond a fraction later, and a small flaw may flash up now and then.";
+    if (!redraw)
+        return original + "<br/><br/>" + smooth;
+    if (now == "redraw")
+        return "<b>Redraw 60</b> (experimental) is Smooth 60 with fewer flaws: in the levels the game draws "
+               "the added pictures itself. City Explore, menus and loading screens work as in Smooth 60. "
+               "Needs a fast processor.";
+    return now == "true" ? smooth : original;
+}
+}  // namespace
+
 std::string MenuUi::rows_timing() {
     std::string s;
     if (cfg_.port && cfg_.port->draw_tags)  // a 30 fps game: in-between pictures, or not
-        s += row_radio("smooth60", "Frame rate", {{"false", "Original 30"}, {"true", "Smooth 60"}},
-                       draft_.get_bool("smooth60", false) ? "true" : "false",
-                       "<b>Original 30</b> shows the game's own 30 pictures a second, as on the "
-                       "Dreamcast.<br/><br/><b>Smooth 60</b> adds a picture between every two, so "
-                       "movement looks smoother. The game itself runs exactly as before. Controls "
-                       "respond a fraction later, and a small flaw may flash up now and then.",
-                       true);
+        s += row_radio("smooth60", "Frame rate", smooth60_choices(cfg_.port->redraw60),
+                       smooth60_now(cfg_.port->redraw60, draft_),
+                       smooth60_help(cfg_.port->redraw60, smooth60_now(cfg_.port->redraw60, draft_)), true);
     else
         s += row_radio("fps", "Frame rate", {{"auto", "Auto"}, {"120", "120"}, {"60", "60"}},
                    draft_.get("fps", "auto"),
@@ -1025,6 +1067,18 @@ bool MenuUi::capture_event(const SDL_Event& ev) {
     }
 }
 
+namespace {
+// Automatic, the cards of this PC, and a saved one that is no longer there.
+std::vector<Choice> gpu_choices(const std::string& now) {
+    std::vector<Choice> c{{"auto", "Automatic"}};
+    for (const auto& name : dream::render::vk::graphics_cards())
+        c.push_back({name, name});
+    if (std::none_of(c.begin(), c.end(), [&](const Choice& x) { return x.value == now; }))
+        c.push_back({now, now + " (not found)"});
+    return c;
+}
+}  // namespace
+
 std::string MenuUi::tab_graphics() {
     const bool ws = cfg_.port && cfg_.port->widescreen;
     const bool anam = cfg_.port && cfg_.port->widescreen_anamorphic;
@@ -1079,6 +1133,12 @@ std::string MenuUi::tab_graphics() {
                    draft_.get_bool("fullscreen", false) ? "true" : "false",
                    "Borderless fullscreen on the window's display. Alt+Enter switches at any time.",
                    true);
+    if (const auto cards = gpu_choices(draft_.get("gpu", "auto")); cards.size() > 2)  // more than one to choose from
+        s += row_radio("gpu", "Render GPU", cards, draft_.get("gpu", "auto"),
+                       "The graphics card that draws the game. It can be another one than the card your "
+                       "screen is connected to.<br/><br/><b>Automatic</b> leaves the choice to the game. Press "
+                       "<b>Restart</b> after changing this.",
+                       false);
 #ifdef _WIN32
     s += row_radio("latency", "Latency", {{"standard", "Standard"}, {"low", "Low"}},
                    draft_.get("latency", "standard") == "low" ? "low" : "standard",
@@ -1149,10 +1209,24 @@ std::string MenuUi::tab_online() {
     return s;
 }
 
+namespace {
+std::vector<Choice> language_choices(const PortInfo* port) {
+    std::vector<Choice> c;
+    if (port)
+        for (const auto& l : port->languages)
+            c.push_back({l.key, l.title});
+    return c;
+}
+}  // namespace
+
 std::string MenuUi::tab_mods() {
     std::string s;
-    if (cfg_.port && !cfg_.port->extras.empty()) {
+    if (cfg_.port && !(cfg_.port->extras.empty() && cfg_.port->languages.empty())) {
         s += "<div class=\"psection\">Gameplay</div>";
+        if (const auto langs = language_choices(cfg_.port); !langs.empty())
+            s += row_radio("language", "Language", langs, draft_.get("language", langs[0].value),
+                           "The language of the game's texts and subtitles, as set on the Dreamcast itself. The voices "
+                           "do not change.<br/><br/>Press <b>Restart</b> after changing this.", false);
         for (const auto& e : cfg_.port->extras)
             s += row_onoff(e.key, e.title, draft_.get_bool(e.key, e.on), e.help, true);
         s += "<div class=\"psection\">Textures</div>";
@@ -1204,7 +1278,28 @@ std::string MenuUi::tab_mods() {
     return s;
 }
 
+std::string MenuUi::page_list() {
+    descs_.clear();
+    radios_.clear();
+    std::string s = std::string("<div id=\"shade\"></div><div id=\"panel\" class=\"console list") +
+                    (action_ ? " action" : "") + "\"><div id=\"chead\"><div id=\"ctitle\">" +
+                    esc(title()) + "</div><div id=\"cheading\">" + esc(list_.heading) +
+                    "</div></div><div id=\"cbody\"><div id=\"pmain\"><div id=\"prows\">";
+    for (const auto& r : list_.rows)
+        s += row_button("k-" + r.id, "list:" + r.id, r.title, r.button, r.help, r.on);
+    s += "</div><div id=\"pdesc\"><div id=\"pdesc-title\"></div><div id=\"pdesc-text\"></div>"
+         "<div id=\"pdesc-note\"></div></div></div></div><div id=\"pfoot\"><div id=\"phints\">";
+    s += pads_.empty() ? glyph(kGlyphEnter) + hint("Confirm") + glyph(kGlyphEsc) + hint("Back")
+                       : glyph(kGlyphA) + hint("Confirm") + glyph(kGlyphB) + hint("Back");
+    return s + "</div><div id=\"p-close\" class=\"button focusable\" act=\"close\">Back</div>"
+               "</div></div>";
+}
+
 std::string MenuUi::page_panel() {
+    if (listing_)
+        return page_list();
+    if (pic_.open)
+        return page_pictures();
     if (console_)
         return page_panel_console();
     descs_.clear();
@@ -1441,7 +1536,7 @@ std::string MenuUi::update_card() const {
 
 std::string MenuUi::page_modal() const {
     std::string s = std::string("<div id=\"mshade\"></div><div id=\"modal\"") +
-                    (modal_.confirm_quit || modal_.confirm_restart || modal_.confirm_update
+                    (modal_.confirm_quit || modal_.confirm_restart || modal_.confirm_update || !modal_.act.empty()
                          ? " class=\"confirm\""
                          : "") +
                     "><div class=\"mtitle\">" + esc(modal_.title) + "</div><div class=\"mtext\">" +
@@ -1459,6 +1554,9 @@ std::string MenuUi::page_modal() const {
     else if (modal_.confirm_update)
         s += "<div id=\"modal-update\" class=\"button focusable\" act=\"update\">Update</div>"
              "<div id=\"modal-cancel\" class=\"button focusable\" act=\"modal-ok\">Cancel</div>";
+    else if (!modal_.act.empty())
+        s += "<div id=\"modal-yes\" class=\"button danger focusable\" act=\"" + modal_.act + "\">" + esc(modal_.yes) +
+             "</div><div id=\"modal-cancel\" class=\"button focusable\" act=\"modal-ok\">Cancel</div>";
     else
         s += "<div id=\"modal-ok\" class=\"button focusable\" act=\"modal-ok\">OK</div>";
     return s + "</div></div>";
@@ -1538,7 +1636,7 @@ void MenuUi::rebuild() {
 // ---- actions ------------------------------------------------------------------------------------
 
 void MenuUi::set_tab(int t) {
-    if (!panel_)
+    if (!panel_ || listing_ || pic_.open)
         return;
     if (console_) {
         // Step through the tabs in the order they are shown.
@@ -1567,7 +1665,8 @@ void MenuUi::set_tab(int t) {
 }
 
 void MenuUi::adjust(const std::string& key, int step) {
-    if (key == "scale") {
+    if (pic_.open && pic_adjust(key, step)) {
+    } else if (key == "scale") {
         const int v = std::clamp(draft_.get_int("scale", 2), 1, 8) + step;
         draft_.set("scale", std::to_string(((v - 1) % 8 + 8) % 8 + 1));
     } else if (key == "aspect" && cfg_.port && cfg_.port->widescreen && cfg_.port->fixed_aspects) {
@@ -1583,6 +1682,16 @@ void MenuUi::adjust(const std::string& key, int step) {
     } else if (key == "frame_timing") {
         draft_.set("frame_timing", cycle({{"display", ""}, {"exact", ""}},
                                          draft_.get("frame_timing", "display"), step));
+    } else if (key == "smooth60") {
+        const bool redraw = cfg_.port && cfg_.port->redraw60;
+        draft_.set(key, cycle(smooth60_choices(redraw), smooth60_now(redraw, draft_), step));
+    } else if (key == "language") {
+        const auto langs = language_choices(cfg_.port);
+        if (!langs.empty())
+            draft_.set(key, cycle(langs, draft_.get(key, langs[0].value), step));
+    } else if (key == "gpu") {
+        const std::string now = draft_.get("gpu", "auto");
+        draft_.set(key, cycle(gpu_choices(now), now, step));
     } else if (key == "aa") {
         draft_.set("aa", cycle({{"off", ""}, {"edges", ""}}, draft_.get("aa", "off"), step));
     } else if (key == "latency") {
@@ -1654,14 +1763,21 @@ void MenuUi::apply() {
 void MenuUi::back() {
     if (modal_open_) {  // OK on a message, Cancel on the quit question
         modal_open_ = false;
-        want_focus_ = modal_.confirm_update && panel_    ? "u-update"
+        want_focus_ = panel_ && pic_.open                ? pic_.manage ? "r-pic-" + pic_.removing : "p-save"
+                      : modal_.confirm_update && panel_  ? "u-update"
                       : modal_.confirm_restart && panel_ ? "p-restart"
                       : modal_.confirm_quit && panel_  ? "p-quit"
                                                        : "l-start";
         dirty_ = true;
         return;
     }
-    if (panel_ && tab_ == 1 && ctl_view_ == 1) {
+    if (panel_ && pic_.open && pic_.manage) {
+        pic_.manage = false;
+        want_focus_ = "r-pic-card";
+        dirty_ = true;
+        return;
+    }
+    if (panel_ && !pic_.open && tab_ == 1 && ctl_view_ == 1) {
         ctl_view_ = 0;
         want_focus_ = "c-edit-0";
         dirty_ = true;
@@ -1691,12 +1807,18 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
             host_.pick_disc();
         }
     } else if (modal_open_ && kind != "exit" && kind != "restart" && kind != "update" &&
-               kind != "modal-ok") {
+               kind != "modal-ok" && act != modal_.act) {
         return;  // a dialog is up: only its own buttons act
+    } else if (kind == "pictures") {
+        open_pictures();
+    } else if (pic_.open && pic_act(kind, arg)) {
     } else if (kind == "panel") {
         open_panel(arg);
     } else if (kind == "close") {
         close_panel();
+    } else if (kind == "list") {
+        if (listing_ && host_.list_picked)
+            host_.list_picked(arg);
     } else if (kind == "exit") {
         if (host_.exit_game)
             host_.exit_game();
@@ -1810,12 +1932,17 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
         if (mx >= 0.0f && bar) {
             const float x0 = bar->GetAbsoluteLeft() + bar->GetClientLeft();
             const float w = bar->GetClientWidth();
-            if (w > 0.0f && mx >= x0 - 20.0f && mx <= x0 + w + 20.0f) {
+            if (pic_.open) {
+                if (w > 0.0f && mx >= x0 - 20.0f && mx <= x0 + w + 20.0f)
+                    pic_slide(arg, std::clamp((mx - x0) / w, 0.0f, 1.0f));
+            } else if (w > 0.0f && mx >= x0 - 20.0f && mx <= x0 + w + 20.0f) {
                 const int v =
                     static_cast<int>(std::clamp((mx - x0) / w, 0.0f, 1.0f) * 10.0f + 0.5f) * 10;
                 draft_.set(arg, std::to_string(v));
                 dirty_ = true;
             }
+        } else if (pic_.open) {
+            pic_slide(arg, -1.0f);
         } else {
             const int v = draft_.get_int(arg, 100);
             draft_.set(arg, std::to_string(v >= 100 ? 0 : v + 10));
@@ -2176,23 +2303,30 @@ bool MenuUi::handle(const SDL_Event& ev, const MouseMap& map) {
     case SDL_EVENT_MOUSE_MOTION: {
         float cx = 0, cy = 0;
         if (map(ev.motion.x, ev.motion.y, cx, cy)) {
-            ctx_->ProcessMouseMove(static_cast<int>(cx), static_cast<int>(cy),
-                                   RmlSDL::GetKeyModifierState());
+            if (!pic_mouse(ev, cx, cy))
+                ctx_->ProcessMouseMove(static_cast<int>(cx), static_cast<int>(cy),
+                                       RmlSDL::GetKeyModifierState());
             redraw_ = true;
         }
         return true;
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (pic_mouse(ev, 0, 0))
+            return true;
         ctx_->ProcessMouseButtonDown(RmlSDL::ConvertMouseButton(ev.button.button),
                                      RmlSDL::GetKeyModifierState());
         redraw_ = true;
         return true;
     case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (pic_mouse(ev, 0, 0))
+            return true;
         ctx_->ProcessMouseButtonUp(RmlSDL::ConvertMouseButton(ev.button.button),
                                    RmlSDL::GetKeyModifierState());
         redraw_ = true;
         return true;
     case SDL_EVENT_MOUSE_WHEEL:
+        if (pic_mouse(ev, 0, 0))
+            return true;
         ctx_->ProcessMouseWheel(-ev.wheel.y, RmlSDL::GetKeyModifierState());
         redraw_ = true;
         return true;

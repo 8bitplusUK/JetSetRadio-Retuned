@@ -1,10 +1,13 @@
 // Vertex tracking between two tagged display lists (dreamcomp): see track.h.
 #include "dream/render/track.h"
 
+#include "dream/render/parallel.h"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <unordered_map>
 #include <utility>
 
@@ -260,8 +263,16 @@ bool usable(float x, float y, float z) {
     return z > 0.0f && std::abs(x) < 4000.0f && std::abs(y) < 4000.0f;
 }
 
+// The same in space: the distance it is off, as it would look from the side. A distant train that comes
+// towards the camera hardly moves on the screen, and far points pull hardest at a fit.
+double stray(const Rigid& r, const Pair& p) {
+    return p.before.w > 0 ? kFocal * dist(r.old(p.now), p.before) / p.before.w : 1e9;
+}
+
 // The motion that the largest part of the points share, when some move on their own: the best of
-// many fits to four points at random, then refitted to all that agree with it.
+// many fits to four points at random, then refitted to all that agree with it. Points that stand
+// still agree to a hundredth of a pixel, so closeness counts, not only being within a pixel: a motion
+// half way between the camera's and a distant train's agreed with more points (Bantam Street).
 Rigid common_motion(const std::vector<Pair>& pairs) {
     constexpr double kJump = 5.0;  // further than a camera goes in one picture without a cut
     Rigid best;
@@ -282,28 +293,46 @@ Rigid common_motion(const std::vector<Pair>& pairs) {
     };
     constexpr int kTries = 250;
     const std::size_t step = std::max<std::size_t>(1, pairs.size() / 150);
-    std::vector<Pair> four(4);
     const std::vector<char> all(4, 1);
-    std::size_t most = 0;
-    for (int t = 0; t < kTries; ++t) {
-        for (Pair& p : four) p = pairs[any()];
-        Rigid r;
-        if (!solve(four, all, r))
-            continue;
-        std::size_t agree = 0;
-        for (std::size_t i = 0; i < pairs.size(); i += step) agree += miss(r, pairs[i]) < 1.0;
+    std::array<std::size_t, 4 * kTries> chosen;
+    for (std::size_t& c : chosen) c = any();
+    std::array<std::pair<double, Rigid>, kTries> tried;
+    parallel_for(kTries, 25, [&](std::size_t from, std::size_t to) {
+        std::vector<Pair> four(4);
+        for (std::size_t t = from; t < to; ++t) {
+            for (std::size_t k = 0; k < 4; ++k) four[k] = pairs[chosen[4 * t + k]];
+            auto& [agree, r] = tried[t];
+            agree = 0;
+            if (!solve(four, all, r))
+                continue;
+            for (std::size_t i = 0; i < pairs.size(); i += step) {
+                const double off = stray(r, pairs[i]);
+                agree += 1.0 / (1.0 + 100.0 * off * off);  // half at a tenth of a pixel
+            }
+        }
+    });
+    double most = 0;
+    for (const auto& [agree, r] : tried)
         if (agree > most) {
             most = agree;
             best = r;
         }
-    }
     std::vector<char> use(pairs.size());
+    std::vector<double> off(pairs.size()), sorted;
     std::size_t agree = 0;
     for (int pass = 0; pass < 3; ++pass) {
-        agree = 0;
+        sorted.clear();
         for (std::size_t i = 0; i < pairs.size(); ++i)
-            agree += use[i] = miss(best, pairs[i]) < 1.0;
-        if (agree < 12 || !solve(pairs, use, best))
+            if ((off[i] = stray(best, pairs[i])) < 1.0)
+                sorted.push_back(off[i]);
+        agree = sorted.size();
+        if (agree < 12)
+            return Rigid{};
+        const auto middle = sorted.begin() + static_cast<std::ptrdiff_t>(agree / 2);
+        std::nth_element(sorted.begin(), middle, sorted.end());
+        const double limit = std::clamp(3.0 * *middle, 0.05, 1.0);
+        for (std::size_t i = 0; i < pairs.size(); ++i) use[i] = off[i] < limit;
+        if (!solve(pairs, use, best))
             return Rigid{};
     }
     best.ok = agree * 4 >= pairs.size();
@@ -311,11 +340,10 @@ Rigid common_motion(const std::vector<Pair>& pairs) {
     // by a tenth of a unit: enough, near the camera, to put a floor in front of what is painted on
     // it. So it is fitted again to the half that agrees best: what really stands still agrees far
     // better than anything else.
-    std::vector<double> off(pairs.size()), sorted;
     for (int pass = 0; pass < 6 && agree >= 48; ++pass) {
         sorted.clear();
         for (std::size_t i = 0; i < pairs.size(); ++i)
-            if ((off[i] = miss(best, pairs[i])) < 1.0)
+            if ((off[i] = stray(best, pairs[i])) < 1.0)
                 sorted.push_back(off[i]);
         if (sorted.size() < 48)
             break;
@@ -483,6 +511,12 @@ private:
     std::vector<std::uint32_t> table_;
 };
 
+// Counts of one piece of the work.
+void add(TrackStats& to, const TrackStats& s) {
+    to.point += s.point, to.strip += s.strip, to.rigid += s.rigid, to.shared += s.shared;
+    to.near_ += s.near_, to.jumped += s.jumped, to.lost += s.lost;
+}
+
 // The draws of B whose vertices are known by number: tracked here, all of them, and marked done.
 void track_models(const Frame& A, const Frame& B, std::vector<TrackedVertex>& out, TrackStats& st,
                   std::vector<char>& done, Rigid& camera) {
@@ -539,7 +573,8 @@ void track_models(const Frame& A, const Frame& B, std::vector<TrackedVertex>& ou
                 strips[p.draw].push_back(p.first);
                 strips[p.draw].push_back(p.count);
             }
-    Order own;
+    std::unordered_map<std::uint32_t, Order> as_long;  // the older frame's draws by number of points
+    for (std::uint32_t i = 1; i < A.draws.size(); ++i) as_long[A.draws[i].count].push_back(i);
     const auto replaces_another = [&](std::uint32_t j, double moved) {
         std::unordered_map<PosKey, std::uint32_t, PosHash> number;
         for (std::uint32_t k = 0; k < B.draws[j].count; ++k) {
@@ -549,7 +584,7 @@ void track_models(const Frame& A, const Frame& B, std::vector<TrackedVertex>& ou
                                       std::bit_cast<std::uint32_t>(p.z)},
                                k);
         }
-        own.clear();
+        Order own;
         for (std::size_t s = 0; s < strips[j].size(); s += 2)
             for (std::uint32_t v = strips[j][s]; v < strips[j][s] + strips[j][s + 1]; ++v)
                 if (const auto it = number.find(key(B.vertices[v])); it != number.end())
@@ -558,9 +593,10 @@ void track_models(const Frame& A, const Frame& B, std::vector<TrackedVertex>& ou
         own.erase(std::unique(own.begin(), own.end()), own.end());
         if (own.size() < 2)  // two when the camera's near plane cut the others off
             return false;
-        for (std::uint32_t i = 1; i < A.draws.size(); ++i) {
-            if (A.draws[i].count != B.draws[j].count)
-                continue;
+        const auto others = as_long.find(B.draws[j].count);
+        if (others == as_long.end())
+            return false;
+        for (const std::uint32_t i : others->second) {
             double off = 0, far = 0;  // in view space: points behind the camera count as well
             int found = 0;
             const std::size_t step = std::max<std::size_t>(1, own.size() / 6);
@@ -590,10 +626,13 @@ void track_models(const Frame& A, const Frame& B, std::vector<TrackedVertex>& ou
     camera = common_motion(pairs);
     // Copies of a model in one object share the key, and their order shifts when one leaves the
     // view: each takes the one nearest to where the camera's motion puts it.
-    for (const auto& [key, d] : keys) {
-        const auto& [a, b] = d;
-        if (a.empty() || (a.size() == 1 && b.size() == 1))
-            continue;
+    std::vector<const std::pair<Order, Order>*> copies;
+    for (const auto& [key, d] : keys)
+        if (!d.first.empty() && !(d.first.size() == 1 && d.second.size() == 1))
+            copies.push_back(&d);
+    parallel_for(copies.size(), 4, [&](std::size_t from, std::size_t to) {
+    for (std::size_t c = from; c < to; ++c) {
+        const auto& [a, b] = *copies[c];
         for (std::size_t k = 0; k < b.size(); ++k) {
             if (!camera.ok) {
                 if (a.size() == b.size())
@@ -608,12 +647,19 @@ void track_models(const Frame& A, const Frame& B, std::vector<TrackedVertex>& ou
                 }
         }
     }
+    });
 
+    // Each draw writes only the vertices of its own strips.
+    std::mutex sums;
+    TrackStats& total_st = st;
+    parallel_for(B.draws.size() - 1, 8, [&](std::size_t from, std::size_t to) {
+    TrackStats st;
     PointTable at;
     std::vector<std::uint32_t> open;
     std::vector<char> used;
     std::vector<double> moves;
-    for (std::uint32_t i = 1; i < B.draws.size(); ++i) {
+    std::vector<Pair> pairs;
+    for (auto i = static_cast<std::uint32_t>(from + 1); i <= to; ++i) {
         if (strips[i].empty())
             continue;
         // Not in the older frame, or somewhere else altogether: it moves as the scenery does.
@@ -710,6 +756,9 @@ void track_models(const Frame& A, const Frame& B, std::vector<TrackedVertex>& ou
             ++(rigid.ok ? st.rigid : st.near_);
         }
     }
+    const std::lock_guard lock(sums);
+    add(total_st, st);
+    });
 }
 
 }  // namespace
@@ -746,7 +795,7 @@ void track_vertices(const Frame& A, const Frame& B, std::vector<TrackedVertex>& 
     }
     // Something of an object that was not there before moves as the scenery does; flat art at one
     // depth (the HUD) does not.
-    const auto with_camera = [&](const std::vector<std::uint32_t>& some) {
+    const auto with_camera = [&](const std::vector<std::uint32_t>& some, TrackStats& st) {
         if (!camera.ok || some.empty())
             return false;
         float lo = B.vertices[some[0]].z, hi = lo;
@@ -786,14 +835,22 @@ void track_vertices(const Frame& A, const Frame& B, std::vector<TrackedVertex>& 
             if (const auto it = groups.find(A.lists[l][i].tag); it != groups.end())
                 it->second.a[l].push_back(i);
 
-    std::vector<float> table, scores, moves, edges_a, edges_b;
+    std::vector<float> edges_a, edges_b;
     edge_lengths(A, edges_a);
     edge_lengths(B, edges_b);
+    std::vector<std::pair<const std::uint32_t, Group>*> all;
+    all.reserve(groups.size());
+    for (auto& g : groups) all.push_back(&g);
+    std::mutex sums;
+    TrackStats& total_st = st;
+    parallel_for(all.size(), 4, [&](std::size_t from_group, std::size_t to_group) {
+    TrackStats st;
+    std::vector<float> table, scores, moves;
     std::unordered_map<PosKey, std::uint32_t, PosHash> at;
     std::vector<std::uint32_t> known, open;
     std::vector<Pair> pairs;
-
-    for (auto& [tag, g] : groups) {
+    for (std::size_t each = from_group; each < to_group; ++each) {
+        auto& [tag, g] = *all[each];
         known.clear();
         open.clear();
         for (unsigned l = 0; l < kListCount; ++l) {
@@ -863,7 +920,7 @@ void track_vertices(const Frame& A, const Frame& B, std::vector<TrackedVertex>& 
                 for (std::uint32_t k = 0; k < p.count; ++k) into.push_back(p.first + k);
             }
         }
-        if (tag != 0 && known.empty() && with_camera(open))
+        if (tag != 0 && known.empty() && with_camera(open, st))
             continue;
         if (tag == 0 || known.empty()) {
             st.lost += static_cast<std::uint32_t>(open.size());
@@ -883,7 +940,7 @@ void track_vertices(const Frame& A, const Frame& B, std::vector<TrackedVertex>& 
                 st.strip -= static_cast<std::uint32_t>(known.size());
                 for (const std::uint32_t v : known) out[v] = TrackedVertex{};
                 open.insert(open.end(), known.begin(), known.end());
-                if (with_camera(open))
+                if (with_camera(open, st))
                     continue;
                 st.jumped += static_cast<std::uint32_t>(open.size());
                 continue;
@@ -925,6 +982,9 @@ void track_vertices(const Frame& A, const Frame& B, std::vector<TrackedVertex>& 
             ++(rigid.ok ? st.rigid : st.near_);
         }
     }
+    const std::lock_guard lock(sums);
+    add(total_st, st);
+    });
     keep_shapes(B, out);
 }
 
@@ -974,23 +1034,31 @@ void blend_tracked(Frame& f, const std::vector<TrackedVertex>& track, float t) {
     };
     std::vector<Corner> corners;
     std::vector<Polygon> cut;
+    std::vector<char> reaches_behind;
     for (auto& list : f.lists) {
         cut.clear();
         bool changed = false;
+        reaches_behind.assign(list.size(), 0);
+        parallel_for(list.size(), 512, [&](std::size_t from, std::size_t to) {
+            for (std::size_t n = from; n < to; ++n) {
+                const Polygon& p = list[n];
+                bool behind = false;
+                if (p.first + p.count <= known)
+                    for (std::uint32_t k = 0; k < p.count && !behind; ++k) {
+                        const Vertex& v = f.vertices[p.first + k];
+                        if (track[p.first + k].how == Track::None || !(v.z > 0.0f))
+                            continue;
+                        // Overlays (fades, letterbox bars) are drawn nearer than any scenery and
+                        // stay there: only what got nearer on the way is cut.
+                        const double w = distance(p.first + k);
+                        behind = w < kNearPlane && w < 0.75 / static_cast<double>(v.z);
+                    }
+                reaches_behind[n] = behind;
+            }
+        });
         for (std::size_t n = 0; n < list.size(); ++n) {
             const Polygon p = list[n];
-            bool behind = false;
-            if (p.first + p.count <= known)
-                for (std::uint32_t k = 0; k < p.count && !behind; ++k) {
-                    const Vertex& v = f.vertices[p.first + k];
-                    if (track[p.first + k].how == Track::None || !(v.z > 0.0f))
-                        continue;
-                    // Overlays (fades, letterbox bars) are drawn nearer than any scenery and stay
-                    // there: only what got nearer on the way is cut.
-                    const double w = distance(p.first + k);
-                    behind = w < kNearPlane && w < 0.75 / static_cast<double>(v.z);
-                }
-            if (!behind) {
+            if (!reaches_behind[n]) {
                 if (changed)
                     cut.push_back(p);
                 continue;
@@ -1058,9 +1126,11 @@ void blend_tracked(Frame& f, const std::vector<TrackedVertex>& track, float t) {
         if (changed)
             list = cut;
     }
-    for (std::size_t i = 0; i < known; ++i)
-        if (track[i].how != Track::None)
-            blend_vertex(track[i], f.vertices[i], t);
+    parallel_for(known, 2048, [&](std::size_t from, std::size_t to) {
+        for (std::size_t i = from; i < to; ++i)
+            if (track[i].how != Track::None)
+                blend_vertex(track[i], f.vertices[i], t);
+    });
 }
 
 namespace {
@@ -1151,8 +1221,9 @@ void blend_modifiers(Frame& f, const Frame& now, const Frame& before, const Trac
         if (const ModifierTriangle& m = now.modifiers[n];
             m.tag && m.draw < now.draws.size() && now.draws[m.draw].count)
             of_draw[m.draw].push_back(n);
+    parallel_for(of_draw.size(), 32, [&](std::size_t from, std::size_t to) {
     PointTable table;
-    for (std::size_t d = 1; d < of_draw.size(); ++d) {
+    for (std::size_t d = std::max<std::size_t>(from, 1); d < to; ++d) {
         if (of_draw[d].empty())
             continue;
         table.fill(&now.points[now.draws[d].first], now.draws[d].count, [](std::uint32_t) { return true; });
@@ -1161,6 +1232,7 @@ void blend_modifiers(Frame& f, const Frame& now, const Frame& before, const Trac
             for (int k = 0; k < 3; ++k) numbers[n * 3 + k] = table.find(key(ModelPoint{m.x[k], m.y[k], m.z[k]}));
         }
     }
+    });
     // All corners of a draw, or none: a volume that half follows its model would open.
     std::vector<char> whole(now.draws.size(), 1);
     for (std::size_t n = 0; n < now.modifiers.size(); ++n)
@@ -1168,7 +1240,8 @@ void blend_modifiers(Frame& f, const Frame& now, const Frame& before, const Trac
             if (numbers[n * 3 + k] == ~0u && now.modifiers[n].draw < whole.size())
                 whole[now.modifiers[n].draw] = 0;
     const std::vector<std::uint32_t> partner = shadow_partners(now, before, numbers, st);
-    for (std::size_t i = 0; i < f.modifiers.size(); ++i) {
+    parallel_for(f.modifiers.size(), 512, [&](std::size_t from, std::size_t to) {
+    for (std::size_t i = from; i < to; ++i) {
         ModifierTriangle& m = f.modifiers[i];
         const bool follows = m.draw < partner.size() && partner[m.draw] && whole[m.draw];
         for (int k = 0; k < 3; ++k) {
@@ -1193,6 +1266,7 @@ void blend_modifiers(Frame& f, const Frame& now, const Frame& before, const Trac
             m.z[k] = static_cast<float>(1.0 / w);
         }
     }
+    });
 }
 
 }  // namespace dream::render

@@ -264,7 +264,7 @@ def cmd_report(a) -> int:
 # somewhere that does not exist, and the engine's "cannot write" is easy to miss: make such paths
 # absolute against the caller's directory first.
 FILE_FLAGS = {"--suggest-config", "--profile", "--wav", "--report", "--dump-ta", "--dump-vram",
-              "--dump-flash", "--dump-aram", "--sample-file", "--settings", "--vmu", "--bindings",
+              "--dump-flash", "--dump-aram", "--sample-file", "--settings", "--vmu", "--vmu2", "--bindings",
               "--texture-pack", "--dump-textures", "--mod", "--disc", "--flash", "--capture-dir"}
 
 

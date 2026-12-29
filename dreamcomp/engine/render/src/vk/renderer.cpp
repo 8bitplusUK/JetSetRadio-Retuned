@@ -424,6 +424,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
                     VkExtent2D target, VkDescriptorSet oit_set) {
     drawn_polygons = 0;
     drawn_vertices = 0;
+    draw_calls = 0;
     textured_polygons = 0;
     blended_polygons = 0;
     punch_through_polygons = 0;
@@ -517,6 +518,9 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         bool whole_start;     // includes the strip's first triangle (counted once in the stats)
     };
     std::vector<Item> items;
+    items.reserve(frame.lists[static_cast<unsigned>(ListType::Opaque)].size() +
+                  frame.lists[static_cast<unsigned>(ListType::PunchThrough)].size() +
+                  frame.lists[static_cast<unsigned>(ListType::Translucent)].size());
     static const bool sort_strips = std::getenv("DREAM_SORT_STRIPS") != nullptr;
     const bool oit = oit_set != VK_NULL_HANDLE && oit_layout_ != VK_NULL_HANDLE && geometry.autosort;
     const bool per_triangle = geometry.autosort && !sort_strips && !oit;
@@ -534,10 +538,11 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
             }
             // Sort key (dreamcomp): the farthest point, as Flycast's sorter uses (minZ): a large
             // strip reaching toward the camera must not be drawn over what lies in front of
-            // most of it.
+            // most of it. Only for a list that is sorted here.
             float nearest = 1e30f;
-            for (std::uint32_t i = 0; i < p.count; ++i)
-                nearest = std::min(nearest, frame.vertices[p.first + i].z);
+            if (blended && !oit)
+                for (std::uint32_t i = 0; i < p.count; ++i)
+                    nearest = std::min(nearest, frame.vertices[p.first + i].z);
             items.push_back({&p, nearest, blended, alpha_test, p.first, p.count, false, true});
         }
     };
@@ -593,6 +598,27 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
     VkPipeline bound = VK_NULL_HANDLE;
     modifier_triangles = 0;
     bool volumes_drawn = false;
+    // What the command buffer already holds, so that a draw only sends what differs from the one
+    // before (dreamcomp): of Jet Set Radio's 3,200 draws a picture, 2,800 use the same texture again
+    // and nearly all solid ones the same constants. Forgotten when anything else records.
+    VkPipelineLayout sent_layout = VK_NULL_HANDLE;
+    VkDescriptorSet sent_set = VK_NULL_HANDLE;
+    PushConstants sent{};
+    PipelineKey found_key{};
+    VkPipeline found = VK_NULL_HANDLE;
+    std::uint64_t set_key = 0;
+    VkDescriptorSet key_set = VK_NULL_HANDLE;
+    bool set_known = false;
+    const Item* settled = nullptr;  // the draw whose state all of the above is
+    constexpr VkShaderStageFlags kBoth = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    // Everything the state of a draw is made from, except a sorted draw's place in the list.
+    const auto same_state = [](const Item& a, const Item& b) {
+        const Polygon &p = *a.poly, &q = *b.poly;
+        return p.pcw == q.pcw && p.isp == q.isp && p.tsp == q.tsp && p.tcw == q.tcw &&
+               p.tile_clip == q.tile_clip && p.clip_x0 == q.clip_x0 && p.clip_y0 == q.clip_y0 &&
+               p.clip_x1 == q.clip_x1 && p.clip_y1 == q.clip_y1 && a.blended == b.blended &&
+               a.alpha_test == b.alpha_test && a.flip == b.flip;
+    };
     for (std::size_t index = 0; index < items.size(); ++index) {
         const Item& item = items[index];
         if (!volumes_drawn && index == translucent_start) {
@@ -602,9 +628,15 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
                 vkCmdSetScissor(cmd, 0, 1, &full_scissor);
                 scissor_now = full_scissor;
             }
+            if (timer)
+                timer->mark(cmd, "gpu solid");
             draw_modifier_volumes(cmd, frame, geometry, buffer);
+            if (timer)
+                timer->mark(cmd, "gpu shadows");
             volumes_drawn = true;
             bound = VK_NULL_HANDLE;
+            sent_layout = VK_NULL_HANDLE;
+            settled = nullptr;
             if (oit)
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, oit_layout_, 1, 1,
                                         &oit_set, 0, nullptr);
@@ -613,6 +645,27 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         // list set bound above stays bound.
         const bool item_oit = oit && item.blended;
         VkPipelineLayout lay = item_oit ? oit_layout_ : layout_;
+        if (settled && same_state(item, *settled)) {
+            if (item_oit) {
+                push.mode = (push.mode & 0xFFFF) |
+                            static_cast<std::int32_t>(
+                                (static_cast<std::uint32_t>(index - translucent_start) & 0x7FFFu) << 16);
+                sent.mode = push.mode;
+                vkCmdPushConstants(cmd, lay, kBoth, offsetof(PushConstants, mode), sizeof push.mode,
+                                   &push.mode);
+            }
+            vkCmdDraw(cmd, item.count, 1, item.first, 0);
+            ++draw_calls;
+            drawn_vertices += item.count;
+            punch_through_polygons += item.alpha_test;
+            if (item.whole_start) {
+                ++drawn_polygons;
+                blended_polygons += item.blended;
+                textured_polygons += (push.mode & 4) != 0;
+            }
+            continue;
+        }
+        settled = nullptr;
         const Polygon& p = *item.poly;
         PipelineKey key{};
         key.depth_mode = isp_depth_mode(p.isp) & 7u;
@@ -635,7 +688,11 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         key.shadow = (stencil_ && !item.blended) ? pcw_shadow(p.pcw) : 0u;
         key.oit = item_oit ? 1u : 0u;
         key.padding = 0;
-        VkPipeline pipeline = pipeline_for(key);
+        if (!found || !(key == found_key)) {
+            found = pipeline_for(key);
+            found_key = key;
+        }
+        const VkPipeline pipeline = found;
         if (!pipeline)
             continue;
         if (pipeline != bound) {
@@ -646,9 +703,13 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         // a flat shape in the right place says more during bring-up than a hole.
         VkDescriptorSet set = VK_NULL_HANDLE;
         if (pcw_texture(p.pcw)) {
-            const auto it = frame_sets_.find(texture_key(p));
-            if (it != frame_sets_.end())
-                set = it->second;
+            if (const std::uint64_t k = texture_key(p); !set_known || k != set_key) {
+                const auto it = frame_sets_.find(k);
+                key_set = it != frame_sets_.end() ? it->second : VK_NULL_HANDLE;
+                set_key = k;
+                set_known = true;
+            }
+            set = key_set;
         }
         push.mode = 0;
         if (set) {
@@ -657,11 +718,12 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
                 push.mode |= 8;
             if (item.whole_start)
                 ++textured_polygons;
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lay, 0, 1, &set, 0,
+        }
+        const bool fresh = lay != sent_layout;
+        if (const VkDescriptorSet want = set ? set : fallback_set_; want && (fresh || want != sent_set)) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lay, 0, 1, &want, 0,
                                     nullptr);
-        } else if (fallback_set_) {
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lay, 0, 1,
-                                    &fallback_set_, 0, nullptr);
+            sent_set = want;
         }
         // The offset colour exists only for textured polygons (Flycast reads it inside its texture
         // block; an untextured header's offset word is unused).
@@ -703,16 +765,32 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
                 ((static_cast<std::uint32_t>(index - translucent_start) & 0x7FFFu) << 16));
         }
         push.alpha_ref = geometry.alpha_ref;
-        vkCmdPushConstants(cmd, lay, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, sizeof push, &push);
+        const std::int32_t mode = push.mode;
+        const std::int32_t sent_mode = std::exchange(sent.mode, mode);
+        if (fresh || std::memcmp(&sent, &push, sizeof push) != 0) {
+            vkCmdPushConstants(cmd, lay, kBoth, 0, sizeof push, &push);
+            std::memcpy(&sent, &push, sizeof push);
+        } else if (mode != sent_mode) {  // a per-pixel sorted draw's place in the list
+            vkCmdPushConstants(cmd, lay, kBoth, offsetof(PushConstants, mode), sizeof mode, &mode);
+        }
+        sent_layout = lay;
+        settled = &item;
         vkCmdDraw(cmd, item.count, 1, item.first, 0);
+        ++draw_calls;
         if (item.whole_start)
             ++drawn_polygons;
         drawn_vertices += item.count;
     }
     vkCmdSetScissor(cmd, 0, 1, &full_scissor);
-    if (!volumes_drawn)
+    if (!volumes_drawn) {
+        if (timer)
+            timer->mark(cmd, "gpu solid");
         draw_modifier_volumes(cmd, frame, geometry, buffer);
+        if (timer)
+            timer->mark(cmd, "gpu shadows");
+    } else if (timer) {
+        timer->mark(cmd, "gpu transparent");
+    }
 }
 
 VkPipeline Renderer::modvol_pipeline(ModVol mode, std::uint32_t cull) {

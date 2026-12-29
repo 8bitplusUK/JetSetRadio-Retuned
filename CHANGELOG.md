@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.0 (2026-12-29)
+
+Notes: [docs/releases/1.2.0.md](docs/releases/1.2.0.md).
+
+- City Explore (the garage's Internet spot): fly a free camera round Shibuya, Benten, Kogane, both parts of Grind City and the final zone. All are open from the start, each city in one piece, with its traffic and people.
+- Graffiti import (start menu > Graffiti): use your own pictures as graffiti in all three sizes. Crop, zoom, move, remove a plain background, then save to the memory card. In the garage they are the yellow DL squares.
+- Redraw 60 (Display > Frame rate, experimental): like Smooth 60, but in the levels the game draws the added pictures itself, with fewer flaws. Asks more of the processor. City Explore, menus and loading screens work as in Smooth 60.
+- Render GPU (Display, on PCs with more than one graphics card): choose the card that draws the game, also when the screen is connected to another one. Takes effect after a restart.
+- Language (Mods page): English, German, French or Spanish texts and subtitles, as on a European Dreamcast. Takes effect after a restart.
+- The garage's INTERNET sign is now EXPLORE, with "Explore Tokyo-to" below it in the chosen language.
+- Graffiti page: a button opens the folder with the memory card file.
+- A second memory card: a card file named `vmu_a2.bin` beside `vmu_a1.bin` is plugged into the second socket.
+- The same pictures and sound for less processor work.
+- Fixed: with the expanded HUD layout in widescreen, the number of spots left on the pause map stood too far left.
+- Fixed with Smooth 60: ground and railings juddered when the camera turned near moving trains or traffic, worst on the railway in Bantam Street.
+
 ## 1.1.3 (2026-12-27)
 
 Notes: [docs/releases/1.1.3.md](docs/releases/1.1.3.md).

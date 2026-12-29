@@ -33,8 +33,9 @@ public:
     std::uint32_t* fast_sq = nullptr;
     static constexpr bool is_sq(std::uint32_t a) noexcept { return (a & 0xFC000000u) == 0xE0000000u; }
     static constexpr bool is_ram(std::uint32_t a) noexcept {
-        // Area 3 through P0-P3 only: P4 (0xE0000000 up) is never RAM, whatever its bits say.
-        return (a & 0x1C000000u) == 0x0C000000u && a < 0xE0000000u;
+        // Area 3 through P0-P3 only: P4 (0xE0000000 up) is never RAM, whatever its bits say. Its mirrors
+        // (0x0D000000 up) take the slow path: a port can have more memory there (DcMemory::extra_ram).
+        return (a & 0x1F000000u) == 0x0C000000u && a < 0xE0000000u;
     }
 
     std::uint8_t read8(std::uint32_t a) {

@@ -67,6 +67,16 @@ Region region_from_name(std::string_view name) noexcept {
     return Region::Usa;
 }
 
+bool language_from_name(std::string_view name, Language& out) noexcept {
+    constexpr std::string_view kNames[] = {"japanese", "english", "german", "french", "spanish", "italian"};
+    for (unsigned i = 0; i < 6; ++i)
+        if (name == kNames[i]) {
+            out = static_cast<Language>(i);
+            return true;
+        }
+    return false;
+}
+
 void Flash::format(Language lang, Region region, Broadcast broadcast, const char* sysinfo) {
     std::memset(data_, 0xFF, kSize);
     // Factory partition: the system string twice, as the BIOS validates it. Both copies carry the

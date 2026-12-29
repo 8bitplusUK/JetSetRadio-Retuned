@@ -93,7 +93,15 @@ private:
 class DcMemory final : public ::dream::Memory {
 public:
     static constexpr std::uint32_t kRamSize = 16u << 20;
+    // dreamcomp: room for another 16 MB at 0x0D000000, where the console has the first mirror of its RAM.
+    // A port that places something there itself sets extra_ram to kRamSize; at 0 it is the mirror.
+    static constexpr std::uint32_t kRamRoom = 32u << 20;
+    static inline std::uint32_t extra_ram = 0;
     static constexpr std::uint32_t kVramSize = 8u << 20;
+    // dreamcomp: room for another 8 MB behind the console's. A port that places textures there itself
+    // sets extra_vram to kVramSize; at 0 the 64-bit view mirrors every 8 MB, as on the console.
+    static constexpr std::uint32_t kVramRoom = 16u << 20;
+    static inline std::uint32_t extra_vram = 0;
     static constexpr std::uint32_t kAramSize = 2u << 20;
     static constexpr std::uint32_t kBiosSize = 2u << 20;
     static constexpr std::uint32_t kFlashSize = 128u << 10;
@@ -112,7 +120,7 @@ public:
         if (!vram_any_dirty_)
             return;
         vram_any_dirty_ = false;
-        constexpr std::uint32_t kPages = kVramSize >> kVramPageBits;
+        constexpr std::uint32_t kPages = kVramRoom >> kVramPageBits;
         std::uint32_t run = kPages;
         for (std::uint32_t p = 0; p <= kPages; ++p) {
             const bool dirty =
@@ -227,6 +235,14 @@ public:
     // Memory interface (the inline RAM fast path is in the base class)
     std::uint8_t read8_slow(std::uint32_t a) override;
     std::uint16_t read16_slow(std::uint32_t a) override;
+    // The bytes of main RAM (or the RAM behind it, extra_ram) from physical address `a` on, when
+    // all `size` of them lie side by side; null otherwise. For copies of whole lists (dreamcomp).
+    const std::uint8_t* ram_run(std::uint32_t a, std::uint32_t size) const noexcept {
+        if (((a >> 26) & 7u) != 3 || (a & (kRamSize - 1)) + std::uint64_t{size} > kRamSize)
+            return nullptr;
+        return ram_.get() + (a & (kRamSize - 1)) +
+               ((a & 0x03000000u) == 0x01000000u ? extra_ram : 0u);
+    }
     std::uint32_t read32_slow(std::uint32_t a) override;
     std::uint64_t read64_slow(std::uint32_t a) override;
     void write8_slow(std::uint32_t a, std::uint8_t v) override;
@@ -252,20 +268,36 @@ public:
     void sq_write32(std::uint32_t a, std::uint32_t v) override;
     void sq_flush(std::uint32_t a) override;
 
+    // dreamcomp: what a function run once more (extra_pass.h) can change: RAM and the CPU's own memory.
+    struct Saved {
+        std::vector<std::uint8_t> ram;
+        std::array<std::uint8_t, kOcramSize> ocram;
+        std::array<std::uint32_t, 16> sq, ccn;
+        std::uint32_t qacr[2], tra, expevt, intevt;
+        bool hash_writes;
+    };
+    void save(Saved& s);  // also stops the write hash until restore()
+    void restore(const Saved& s, bool with_ram = true);
+    // While set, this gets every device access (the device itself is in `held_device`), and stores to
+    // video, sound and flash memory go nowhere. All of them are counted.
+    MmioHandler* hold = nullptr;
+    MmioHandler* held_device = nullptr;
+    std::uint64_t held_vram = 0, held_other = 0, held_unmapped = 0;
+
     // The 32-bit VRAM view interleaves the two 4 MB banks word by word onto the 64-bit view.
     static std::uint32_t vram_map32(std::uint32_t offset32) noexcept;
 
 private:
     static constexpr std::uint32_t kVramPageBits = 12;
-    std::array<std::uint64_t, (8u << 20 >> 12) / 64> vram_dirty_{};
+    std::array<std::uint64_t, (kVramRoom >> kVramPageBits) / 64> vram_dirty_{};
     bool vram_any_dirty_ = false;
     void mark_vram(const std::uint8_t* p, std::uint32_t bytes) noexcept {
         const std::uint8_t* base = vram_.get();
-        if (p < base || p >= base + kVramSize)
+        if (p < base || p >= base + kVramRoom)
             return;
         const auto first = static_cast<std::uint32_t>(p - base) >> kVramPageBits;
         const auto last = static_cast<std::uint32_t>(p - base + bytes - 1) >> kVramPageBits;
-        for (std::uint32_t q = first; q <= last && q < (kVramSize >> kVramPageBits); ++q)
+        for (std::uint32_t q = first; q <= last && q < (kVramRoom >> kVramPageBits); ++q)
             vram_dirty_[q >> 6] |= 1ull << (q & 63);
         vram_any_dirty_ = true;
     }
@@ -276,6 +308,9 @@ private:
         std::uint32_t mmio_addr = 0;    // address handed to the handler
     };
     Target resolve(std::uint32_t a, unsigned size, bool write);
+    Target held(Target t, std::uint32_t phys, bool write);
+    Target resolve_any(std::uint32_t a, unsigned size, bool write);
+    std::uint8_t held_store_[32]{};
     template <typename T>
     T load(std::uint32_t a);
     template <typename T>
