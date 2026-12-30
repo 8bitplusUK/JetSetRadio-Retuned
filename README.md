@@ -131,11 +131,6 @@ the Updates card.
   [1.1.1](docs/releases/1.1.1.md),
   [1.1.0](docs/releases/1.1.0.md).
 
-## Roadmap
-
-The two milestones named in 1.0.0, smoother movement and camera control on the right stick, are in 1.1.0.
-Next: checking the later stages, and removing the last flaws of Smooth 60.
-
 ## Credits
 
 - [dreamcomp](dreamcomp/README.md) by Daniel Gomes Vieira: the port framework, launcher and menu.
