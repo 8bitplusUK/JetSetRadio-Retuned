@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <sstream>
+#include <utility>
+#include <cstdlib>
 #include <mutex>
 
 #include <SDL3/SDL.h>
@@ -405,6 +408,8 @@ void Window::refresh_devices() {
     int count = 0;
     if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
         for (int i = 0; i < count; ++i) {
+            if (virtual_pad_ && !SDL_IsJoystickVirtual(ids[i]))
+                continue;
             if (SDL_Gamepad* g = SDL_OpenGamepad(ids[i])) {
                 pads_.push_back(g);
                 const char* name = SDL_GetGamepadName(g);
@@ -413,6 +418,53 @@ void Window::refresh_devices() {
         }
         SDL_free(ids);
     }
+}
+
+void Window::virtual_pad(std::uint64_t vblank) {
+    if (!virtual_tried_) {
+        virtual_tried_ = true;
+        const char* e = std::getenv("DREAM_VIRTUAL_PAD");
+        if (!e || !*e)
+            return;
+        std::istringstream list{std::string(e)};
+        for (std::string one; std::getline(list, one, ',');) {
+            std::istringstream in(one);
+            VirtualMove m{};
+            if (in >> m.at >> m.what >> m.value)
+                virtual_moves_.push_back(m);
+        }
+        SDL_VirtualJoystickDesc d;
+        SDL_INIT_INTERFACE(&d);
+        d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+        d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        d.name = "Test pad";
+        const SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+        virtual_pad_ = id ? SDL_OpenJoystick(id) : nullptr;
+        if (!virtual_pad_) {
+            std::fprintf(stderr, "virtual pad: %s\n", SDL_GetError());
+            return;
+        }
+        for (int a : {SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER})
+            SDL_SetJoystickVirtualAxis(virtual_pad_, a, -32768);
+        SDL_UpdateGamepads();
+        refresh_devices();
+        std::printf("virtual pad: %zu moves\n", virtual_moves_.size());
+    }
+    bool moved = false;
+    for (; virtual_pad_ && virtual_next_ < virtual_moves_.size() && virtual_moves_[virtual_next_].at <= vblank; ++virtual_next_) {
+        const VirtualMove& m = virtual_moves_[virtual_next_];
+        moved = true;
+        if (const auto a = SDL_GetGamepadAxisFromString(m.what.c_str()); a != SDL_GAMEPAD_AXIS_INVALID) {
+            const bool trigger = a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || a == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+            const float v = trigger ? m.value * 65535.0f - 32768.0f : m.value * 32767.0f;
+            SDL_SetJoystickVirtualAxis(virtual_pad_, a, static_cast<Sint16>(std::lround(std::clamp(v, -32768.0f, 32767.0f))));
+        } else if (const auto b = SDL_GetGamepadButtonFromString(m.what.c_str()); b != SDL_GAMEPAD_BUTTON_INVALID) {
+            SDL_SetJoystickVirtualButton(virtual_pad_, b, m.value > 0.5f);
+        }
+    }
+    if (moved)
+        SDL_UpdateGamepads();
 }
 
 void Window::set_bindings(const Bindings& b) {
@@ -495,6 +547,22 @@ bool Window::poll() {
         if (event_filter && ev.type != SDL_EVENT_QUIT &&
             ev.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED && event_filter(&ev))
             continue;
+        // A press shorter than the time between two steps of the game is remembered for the next one.
+        if (!game_input_blocked_ && !capturing_ &&
+            ((ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && !kbm_) || ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)) {
+            const bool key = ev.type == SDL_EVENT_KEY_DOWN;
+            unsigned player = 0;
+            if (!key)
+                while (player < pads_.size() && SDL_GetGamepadID(pads_[player]) != ev.gbutton.which)
+                    ++player;
+            for (unsigned i = 0; i < kPadControlCount && player < kMaxPlayers; ++i)
+                for (unsigned slot = 0; slot < kBindingSlots; ++slot) {
+                    const Resolved& b = key ? key_[slot][i] : gpad_[slot][i];
+                    if (b.source == (key ? BindSource::Key : BindSource::Button) &&
+                        b.code == (key ? static_cast<int>(ev.key.scancode) : static_cast<int>(ev.gbutton.button)))
+                        taps_[player] |= 1u << i;
+                }
+        }
         switch (ev.type) {
             case SDL_EVENT_QUIT:
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -625,6 +693,16 @@ bool Window::poll() {
         pressed_[i] = now && !was;
     }
 
+    poll_pads();
+    return running_;
+}
+
+std::uint32_t Window::take_taps(unsigned player) noexcept {
+    return player < kMaxPlayers ? std::exchange(taps_[player], 0u) : 0u;
+}
+
+void Window::poll_pads() {
+    const bool* keys = SDL_GetKeyboardState(nullptr);
     // Seconds since the last poll, for the trigger ramp. Measured rather than assumed, so the ramp
     // takes the same wall time on a fast host as on a slow one.
     const std::uint64_t now_ns = SDL_GetTicksNS();
@@ -636,6 +714,23 @@ bool Window::poll() {
     for (unsigned p = 0; p < kMaxPlayers; ++p) {
     // Keyboard drives player 0; pad N drives player N (connection order).
     SDL_Gamepad* const player_pad = p < pads_.size() ? pads_[p] : nullptr;
+    auto travel = [&](const Resolved& b) {  // of the half of an axis that is bound, 0..1
+        const float raw = static_cast<float>(SDL_GetGamepadAxis(player_pad, static_cast<SDL_GamepadAxis>(b.code))) / 32767.0f;
+        return std::max(0.0f, b.sign < 0 ? -raw : raw);
+    };
+    const bool round = round_stick_percent >= 0 && player_pad && !capturing_;
+    constexpr unsigned kStick = static_cast<unsigned>(PadControl::StickUp);  // Up, Down, Left, Right
+    float tilt[4]{};
+    if (round) {
+        for (unsigned d = 0; d < 4; ++d)
+            for (unsigned s = 0; s < kBindingSlots; ++s)
+                if (const Resolved& b = gpad_[s][kStick + d]; b.source == BindSource::Axis)
+                    tilt[d] = std::max(tilt[d], travel(b));
+        float x = tilt[3] - tilt[2], y = tilt[1] - tilt[0];
+        round_dead_zone(x, y, static_cast<float>(std::clamp(round_stick_percent, 0, 90)) / 100.0f);
+        tilt[0] = std::max(0.0f, -y), tilt[1] = std::max(0.0f, y);
+        tilt[2] = std::max(0.0f, -x), tilt[3] = std::max(0.0f, x);
+    }
     for (unsigned i = 0; i < kPadControlCount; ++i) {
         // Digital and analogue sources are gathered separately, because only a digital one ramps.
         // A pad's real trigger position must pass straight through, or a pad would feel worse than
@@ -653,6 +748,8 @@ bool Window::poll() {
                 if (gb.source == BindSource::Button) {
                     if (SDL_GetGamepadButton(g, static_cast<SDL_GamepadButton>(gb.code)))
                         digital_on = true;
+                } else if (gb.source == BindSource::Axis && round && i >= kStick && i < kStick + 4) {
+                    analogue = tilt[i - kStick];
                 } else if (gb.source == BindSource::Axis) {
                     const float raw = static_cast<float>(SDL_GetGamepadAxis(
                                           g, static_cast<SDL_GamepadAxis>(gb.code))) /
@@ -674,7 +771,7 @@ bool Window::poll() {
         const bool is_trigger = i == static_cast<unsigned>(PadControl::LeftTrigger) ||
                                 i == static_cast<unsigned>(PadControl::RightTrigger);
         float value = analogue;
-        if (is_trigger && bindings_.trigger_ramp) {
+        if (is_trigger && (ramp_override < 0 ? bindings_.trigger_ramp : ramp_override != 0)) {
             constexpr float kRampSeconds = 0.15f;
             ramp_[p][i] = digital_on ? std::min(1.0f, ramp_[p][i] + dt / kRampSeconds) : 0.0f;
             value = std::max(value, ramp_[p][i]);
@@ -690,7 +787,6 @@ bool Window::poll() {
         pad_value_[p][i] = value;
     }
     }
-    return running_;
 }
 
 float Window::refresh_rate() const noexcept {

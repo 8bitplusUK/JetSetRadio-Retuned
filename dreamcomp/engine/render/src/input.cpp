@@ -1,6 +1,7 @@
 #include "dream/render/input.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <sstream>
 
@@ -119,6 +120,17 @@ std::string Binding::label() const {
     if (source == BindSource::Axis)
         return upper(code) + (sign < 0 ? " -" : " +");
     return upper(code);
+}
+
+void round_dead_zone(float& x, float& y, float dead) noexcept {
+    const float len = std::sqrt(x * x + y * y);
+    if (len <= dead || len <= 0.0f) {
+        x = y = 0.0f;
+        return;
+    }
+    const float k = std::min(1.0f, (len - dead) / (0.95f - dead)) / len;
+    x *= k;
+    y *= k;
 }
 
 Bindings Bindings::defaults() {

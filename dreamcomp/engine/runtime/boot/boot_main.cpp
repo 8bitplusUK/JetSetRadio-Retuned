@@ -39,6 +39,7 @@
 #include "dream/runtime/extra_pass.h"
 #include "dream/runtime/holly/sysblock.h"
 #include "dream/runtime/maple/maple.h"
+#include "dream/runtime/input_trace.h"
 #include "dream/runtime/mem/dc_memory.h"
 #include "dream/runtime/net/bba.h"
 #include "dream/runtime/net/frame_log.h"
@@ -925,6 +926,9 @@ struct Live {
     // lose them). Returns false when the user has closed the window.
     bool poll_input() {
         input_polled = true;
+        window.ramp_override = dream::host::pad_feel().trigger_ramp;
+        window.round_stick_percent = dream::host::pad_feel().round_stick;
+        window.virtual_pad(guest_frame);
         return window_open = window.poll();
     }
 
@@ -1129,6 +1133,7 @@ struct Live {
                 pacing.shown_ms.push_back(std::chrono::duration<float, std::milli>(now - last_present).count());
             last_present = now;
         }
+        dream::InputTrace::get().presented(show_between ? 'B' : from_renderer ? 'P' : 'V');
         ++presented;
         if (window.pressed(dream::render::vk::Control::ToggleFps)) {
             show_fps = !show_fps;
@@ -2823,6 +2828,11 @@ int main(int argc, char** argv) {
     dream::maple::Bus maple(sys.sched, sys.holly, sys.memory);
     auto pad = std::make_unique<dream::maple::Controller>();
     dream::maple::Controller* pad_ptr = pad.get();
+    if (auto& trace = dream::InputTrace::get(); trace.on) {
+        trace.pad = pad_ptr;
+        trace.vblank = [&sys] { return sys.spg.frames(); };
+        trace.cycles = [&sys] { return sys.ctx.cycles; };
+    }
     // A memory card in the controller's first expansion slot, where the hardware puts one.
     dream::maple::MemoryCard* card_ptr = nullptr;
     if (!vmu.empty()) {
@@ -3033,6 +3043,9 @@ int main(int argc, char** argv) {
     // headless run uses. Both hooks may already be taken (--dump-ta captures renders, the scripted
     // presses run at vblank), so each is chained rather than replaced.
     std::unique_ptr<Live> live;
+    std::function<void(std::uint64_t, std::uint64_t)> host_frame;
+    bool host_frame_done = false;           // this vblank's, by a step that began before vblank-out
+    std::array<std::uint8_t, 2> pad_most{};  // furthest travel of L and R since the last step
     if (window_mode) {
         live = std::make_unique<Live>(sys.memory, pvr);
         live->writeback = writeback;
@@ -3156,6 +3169,7 @@ int main(int argc, char** argv) {
             if (previous_render)
                 previous_render(stream);
             dream::ExtraPass::get().picture(stream);  // tests only: nothing expected otherwise
+            dream::InputTrace::get().render();
             const auto t0 = std::chrono::steady_clock::now();
             live->render(stream);
             g_render_ns += static_cast<std::uint64_t>(
@@ -3173,15 +3187,29 @@ int main(int argc, char** argv) {
         // once read a dead stack slot and pacing never slept). It restarts from now after a pause
         // or a long stall, so the run never sprints to catch up.
         auto previous_vblank = std::move(sys.spg.on_vblank_out);
-        sys.spg.on_vblank_out = [&, previous_vblank,
-                                 due = std::chrono::steady_clock::time_point{}]() mutable {
-            if (previous_vblank)
-                previous_vblank();
-            if (profile_from && !profile_file.empty() && sys.spg.frames() >= profile_from) {
+        // Player 1's controls from the window's last look at them, unless scripted presses are held.
+        auto take_controls = [&] {
+            if (scripted_held)
+                return;
+            live->read_controls(pad_ptr->state, 0);
+            auto& stick = dream::host::camera_stick();
+            live->window.right_stick(stick.x, stick.y);
+        };
+        // What happened between two steps of the game (StepPads): kept until the next one begins.
+        auto note_pads = [&] {
+            if (scripted_held)
+                return;
+            pad_most[0] = std::max(pad_most[0], pad_ptr->state.ltrigger);
+            pad_most[1] = std::max(pad_most[1], pad_ptr->state.rtrigger);
+        };
+        // The host's part of a vblank: show the picture, wait, read the pads. `frame` and `cycles`: the console's
+        // counters at vblank-out, also when a port asks for it a moment earlier (host_ext.h StepPads).
+        host_frame = [&, take_controls, note_pads, due = std::chrono::steady_clock::time_point{}](std::uint64_t frame, std::uint64_t cycles_now) mutable {
+            if (profile_from && !profile_file.empty() && frame >= profile_from) {
                 profile_from = 0;
                 host_profiler_start(profile_file, profile_interval_us);
             }
-            if (fast_until && sys.spg.frames() >= fast_until) {
+            if (fast_until && frame >= fast_until) {
                 fast_until = 0;
                 unthrottled = false;
             }
@@ -3193,11 +3221,11 @@ int main(int argc, char** argv) {
                                    : due + std::chrono::microseconds(25000));
             const auto vblank_at = std::chrono::steady_clock::now();
             auto& sync = live->sync;
-            if (auto& ms = dream::render::vk::measure(); ms.from && sys.spg.frames() >= ms.from) {
+            if (auto& ms = dream::render::vk::measure(); ms.from && frame >= ms.from) {
                 const std::uint64_t cycles = thread_cpu_cycles();
                 if (!ms.on) {
                     ms.on = true;
-                    live->measure_from = {vblank_at, cycles, process_cpu(), sys.ctx.cycles};
+                    live->measure_from = {vblank_at, cycles, process_cpu(), cycles_now};
                 } else {
                     ms.add("game thread Mcycles/vblank",
                            static_cast<double>(cycles - live->measure_last) * 1e-6);
@@ -3211,7 +3239,7 @@ int main(int argc, char** argv) {
                 sync.emu_ms.push_back(std::chrono::duration<float, std::milli>(
                                           vblank_at - live->pacing.input_read)
                                           .count());
-            const double frame_s = sync.note_guest_frame(sys.ctx.cycles);
+            const double frame_s = sync.note_guest_frame(cycles_now);
             if (sync.target.time_since_epoch().count() != 0) {
                 const auto aim = sync.target - sync.margin;
                 const float off = std::chrono::duration<float, std::milli>(vblank_at - aim).count();
@@ -3238,14 +3266,14 @@ int main(int argc, char** argv) {
                     precise_sleep_until(due + shown);
             }
             live->pacing.presenting();
-            if (!live->present(sys.spg.frames(), sys.ctx.cycles))
+            if (!live->present(frame, cycles_now))
                 throw StopRun{"the window was closed"};
             // The binding screen stops the guest rather than drawing over a running one: nobody
             // rebinds a control mid-corner, and a control being captured cannot also be played.
             // The window keeps presenting, so the screen still draws and still answers the player.
             if (live->menu.is_open()) {
                 while (live->menu.is_open()) {
-                    if (!live->present(sys.spg.frames(), sys.ctx.cycles))
+                    if (!live->present(frame, cycles_now))
                         throw StopRun{"the window was closed"};
                     // Enough to keep the screen responsive without spinning a core on a still
                     // picture; the guest clock is not advancing, so there is nothing to keep up
@@ -3266,14 +3294,14 @@ int main(int argc, char** argv) {
             };
             if (ext_paused()) {
                 std::printf("paused by an extension at frame %llu\n",
-                            static_cast<unsigned long long>(sys.spg.frames()));
+                            static_cast<unsigned long long>(frame));
                 while (ext_paused()) {
                     for (auto* e : dream::host::extensions()) e->on_paused_tick();
                     if (!live->last_stream.empty()) {
                         const std::vector<std::uint32_t> stream = live->last_stream;
                         live->render(stream);
                     }
-                    if (!live->present(sys.spg.frames(), sys.ctx.cycles))
+                    if (!live->present(frame, cycles_now))
                         throw StopRun{"the window was closed"};
                     std::this_thread::sleep_for(std::chrono::milliseconds(16));
                 }
@@ -3289,17 +3317,15 @@ int main(int argc, char** argv) {
                     throw StopRun{"the window was closed"};
                 // Scripted presses win while they are held, so --press still works with a window
                 // open.
-                if (!scripted_held) {
-                    live->read_controls(pad_ptr->state, 0);
-                    auto& stick = dream::host::camera_stick();
-                    live->window.right_stick(stick.x, stick.y);
-                }
+                take_controls();
                 sync_ports(live->window.players());
                 for (unsigned port = 1; port < port_pads.size(); ++port)
                     if (port_pads[port])
                         live->read_controls(port_pads[port]->state, port);
                 if (mouse_ptr || keyboard_ptr)
                     live->read_kbm(mouse_ptr, keyboard_ptr, mouse_sens);
+                dream::InputTrace::get().host_read(pad_ptr->state);
+                note_pads();
                 live->pacing.pads_read();
             };
             if (unthrottled) {
@@ -3384,9 +3410,51 @@ int main(int argc, char** argv) {
                 }
             }
             read_pads();
-            live->pacing.vblank(sys.spg.frames(), live->renderer.textures().decoded,
+            live->pacing.vblank(frame, live->renderer.textures().decoded,
                                 live->renderer.pipelines, g_render_ns,
                                 live->renderer.textures().decode_ns);
+        };
+        sys.spg.on_vblank_out = [&, previous_vblank, take_controls] {
+            if (previous_vblank)
+                previous_vblank();
+            if (std::exchange(host_frame_done, false)) {
+                take_controls();  // the scripted presses' code has just written over them
+                return;
+            }
+            host_frame(sys.spg.frames(), sys.ctx.cycles);
+        };
+        dream::host::step_pads().begin = [&, take_controls, note_pads](dream::host::StepPads::Now& now) {
+            const std::uint32_t line = sys.spg.scanline(), in = sys.spg.spg_vblank_int & 0x3FFu,
+                                out = (sys.spg.spg_vblank_int >> 16) & 0x3FFu;
+            if (dream::host::step_pads().wait_here && !host_frame_done && (line >= in || line < out)) {
+                const std::uint32_t lines = sys.spg.lines(), left = (out + lines - line) % lines;
+                host_frame(sys.spg.frames() + (line >= in ? 1u : 0u), sys.ctx.cycles + left * sys.spg.line_cycles());
+                host_frame_done = true;
+            } else if (!scripted_held) {
+                live->window.poll_pads();
+                take_controls();
+                note_pads();
+                dream::InputTrace::get().host_read(pad_ptr->state);
+            }
+            const std::uint32_t taps = live->window.take_taps(0);
+            const auto most = std::exchange(pad_most, {});
+            if (scripted_held)
+                return false;
+            const auto& s = pad_ptr->state;
+            now.buttons = static_cast<std::uint16_t>(~(s.buttons | 0xF901u));
+            using dream::render::PadControl;
+            static constexpr std::pair<PadControl, std::uint16_t> kBits[] = {
+                {PadControl::A, dream::maple::kA}, {PadControl::B, dream::maple::kB}, {PadControl::X, dream::maple::kX},
+                {PadControl::Y, dream::maple::kY}, {PadControl::Start, dream::maple::kStart}, {PadControl::Up, dream::maple::kUp},
+                {PadControl::Down, dream::maple::kDown}, {PadControl::Left, dream::maple::kLeft}, {PadControl::Right, dream::maple::kRight}};
+            auto tapped = [taps](PadControl c) { return (taps >> static_cast<unsigned>(c) & 1u) != 0; };
+            for (const auto& [control, bit] : kBits)
+                if (tapped(control))
+                    now.tapped |= bit;
+            now.l = s.ltrigger, now.r = s.rtrigger, now.x = s.joy_x, now.y = s.joy_y;
+            now.l_most = tapped(PadControl::LeftTrigger) ? 0xFF : most[0];
+            now.r_most = tapped(PadControl::RightTrigger) ? 0xFF : most[1];
+            return true;
         };
     }
 #endif
@@ -3857,6 +3925,7 @@ int main(int argc, char** argv) {
                 live->interp_rendered ? live->interp_draw_ms / static_cast<double>(live->interp_rendered)
                                       : 0.0);
         live->pacing.report();
+        dream::InputTrace::get().save();
         if (const auto& ms = dream::render::vk::measure(); ms.on) {
             const auto& f = live->measure_from;
             const ProcessCpu now = process_cpu();

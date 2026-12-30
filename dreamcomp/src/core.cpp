@@ -687,6 +687,12 @@ public:
         if (g_port && g_port->widescreen)
             g_port->widescreen(sys, widescreen() && !keep_4x3_ ? target_aspect() : 4.0f / 3.0f);
         update_repaints();
+        if (g_port && g_port->pad_feel) {
+            const std::string dead = g_settings.get("stick_deadzone", g_port->stick_deadzone);
+            auto& feel = dream::host::pad_feel();
+            feel.trigger_ramp = g_settings.get_bool("trigger_ramp", false) ? 1 : 0;
+            feel.round_stick = dead == "original" ? -1 : std::clamp(std::atoi(dead.c_str()), 0, 50);
+        }
         if (g_port && g_port->on_vblank)
             g_port->on_vblank(sys, g_settings);
     }

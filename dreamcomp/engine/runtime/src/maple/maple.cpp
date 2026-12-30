@@ -1,5 +1,7 @@
 #include "dream/runtime/maple/maple.h"
 
+#include "dream/runtime/input_trace.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -270,6 +272,7 @@ Reply Controller::handle(std::uint8_t command, const std::uint32_t* args, std::s
             out.u8(state.joy_y);
             out.u8(state.joy2_x);
             out.u8(state.joy2_y);
+            InputTrace::get().sent(this, state.joy2_x, state.joy2_y);
             return kDataTransfer;
         }
         case kDeviceReset:
@@ -596,6 +599,7 @@ void Bus::complete() {
             for (std::size_t i = 0; i < p.words.size(); ++i)
                 memory_.write32(p.addr + static_cast<std::uint32_t>(4 * i), p.words[i]);
         }
+        InputTrace::get().done();
         holly_.raise(holly::Irq::MapleDma);
     }
     out_.clear();

@@ -144,8 +144,12 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
 0x8C01F89C = "camera_snap@entry"
 0x8C0204F8 = "camera_reset@entry"
 0x8C027D30 = "live_pad@entry"
+# The step's first call, and the pad library taking a controller's reply apart (2026-12-30, docs/GAME-INTERNALS.md "Control delay").
+0x8C0B2DE0 = "read_pads@entry"
+0x8C28AA7C = "pad_reply@entry"
 # The draw pass, for running it once more (Redrawn 60, 2026-12-29).
 0x8C0B34D0 = "draw_pass@entry"
+0x8C0FD67C = "draw_over@entry"  # the call after it: in a stage the pass itself never reaches an exit hook
 0x8C0B3018 = "update_pass@entry"
 # Draw tags for `smooth60` (2026-12-22): the task being drawn, from the matrix push / pop around its
 # draw function, and the four library functions that draw one model (model in r4).

@@ -2,8 +2,8 @@
 
 Brought to you by **8bitplus** ([www.8bitplus.co.uk](https://www.8bitplus.co.uk)).
 
-**Version 1.2.0**: City Explore, your own pictures as graffiti, Redraw 60, four languages, choice of graphics card. See [CHANGELOG.md](CHANGELOG.md) and
-[the release notes](docs/releases/1.2.0.md).
+**Version 1.2.1**: quicker controls, and a fix for Redraw 60. See [CHANGELOG.md](CHANGELOG.md) and
+[the release notes](docs/releases/1.2.1.md).
 
 A static recompilation of the Sega Dreamcast game *Jet Set Radio* (Europe, MK-5105850) to a native
 Windows program, built with [dreamcomp](dreamcomp/README.md) on
@@ -23,7 +23,8 @@ machine. Nothing from the disc leaves your computer or goes into this repository
 - **Smooth 60** (off by default): the game draws 30 pictures a second, as on the Dreamcast; this adds one
   between every two, for smoother movement at the same game speed.
 - **Redraw 60** (off by default, experimental): as Smooth 60, but in the levels the game draws the added pictures itself, with
-  fewer flaws. Asks more of the processor; playable on a Core i7-7700 with a GeForce GTX 1050.
+  fewer flaws. Asks more of the processor; on a Core i7-7700 with a GeForce GTX 1050 Ti,
+  Original 30 is the better choice.
 - **Camera on the right stick**, with speed and invert settings. **L** still snaps the camera behind you.
 - **Grind Boost** (Mods page, off by default): press **X** on a rail for more speed, sparks and a new stance.
 - The garage's music player in colour (Mods page, on by default).
@@ -126,7 +127,8 @@ the Updates card.
 - With **Smooth 60**, a small flaw may flash up now and then. **Original 30** shows only the game's own
   pictures.
 - With **Redraw 60**, the timer, HUD and some small effects still move at 30 pictures a second in the levels.
-- See the release notes for what has and has not been tested: [1.2.0](docs/releases/1.2.0.md),
+- See the release notes for what has and has not been tested: [1.2.1](docs/releases/1.2.1.md),
+  [1.2.0](docs/releases/1.2.0.md),
   [1.1.3](docs/releases/1.1.3.md), [1.1.2](docs/releases/1.1.2.md),
   [1.1.1](docs/releases/1.1.1.md),
   [1.1.0](docs/releases/1.1.0.md).

@@ -205,6 +205,7 @@ private:
     // Controls tab (N64 recomp layout): player cards, then one profile's mappings with two slots
     // per input. Bindings are edited in place and saved at once, as RecompFrontend does.
     std::string controls_cards();
+    std::string rows_pad();     // triggers and left stick (PortInfo::pad_feel)
     std::string rows_camera();  // the right stick (PortInfo::camera_stick)
     std::string controls_mappings();
     std::string controls_footer();

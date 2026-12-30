@@ -832,7 +832,41 @@ std::string MenuUi::tab_controls() {
         load_bindings();
     if (ctl_view_ != 0)
         return controls_mappings();
-    return (console_ ? rows_rumble() : std::string()) + rows_camera() + controls_cards();
+    return (console_ ? rows_rumble() : std::string()) + rows_pad() + rows_camera() + controls_cards();
+}
+
+namespace {
+const std::vector<Choice>& pull_choices() {
+    static const std::vector<Choice> c{{"original", "Original"}, {"short", "Short"}};
+    return c;
+}
+const std::vector<Choice>& stick_choices() {
+    static const std::vector<Choice> c{{"original", "Original"}, {"5", "Round 5 %"}, {"10", "Round 10 %"}, {"15", "Round 15 %"},
+                                       {"20", "Round 20 %"}, {"25", "Round 25 %"}, {"30", "Round 30 %"}};
+    return c;
+}
+}  // namespace
+
+std::string MenuUi::rows_pad() {
+    if (!cfg_.port || !cfg_.port->pad_feel)
+        return {};
+    std::string s;
+    if (cfg_.port->trigger_pull)
+        s += row_radio("trigger_pull", "Trigger pull", pull_choices(), draft_.get("trigger_pull", "original"),
+                       "How far you pull L or R on a controller before the game answers. <b>Original</b>: about "
+                       "three quarters of the way, as on the Dreamcast.<br/><b>Short</b>: about a third, and easing off lets go, "
+                       "for quick pulls.",
+                       true);
+    s += row_radio("stick_deadzone", "Stick dead zone", stick_choices(), draft_.get("stick_deadzone", cfg_.port->stick_deadzone),
+                   "The part of the left stick's travel around the centre that does nothing. <b>Original</b> pulls "
+                   "slightly slanted directions straight.<br/><b>Round</b> keeps every direction as you push it. "
+                   "Choose the smallest size at which the character stands still when you let go.",
+                   true);
+    s += row_onoff("trigger_ramp", "Gradual L / R keys", draft_.get_bool("trigger_ramp", false),
+                   "For L and R on a key or a button. <b>Off</b>: the game answers at once.<br/><b>On</b>: they go down "
+                   "gradually, as a trigger does, and the game answers about a tenth of a second later.",
+                   true);
+    return s;
 }
 
 std::string MenuUi::rows_camera() {
@@ -1699,6 +1733,10 @@ void MenuUi::adjust(const std::string& key, int step) {
     } else if (key == "hud_layout") {
         draft_.set("hud_layout",
                    cycle({{"edges", ""}, {"center", ""}}, draft_.get("hud_layout", "edges"), step));
+    } else if (key == "trigger_pull") {
+        draft_.set(key, cycle(pull_choices(), draft_.get(key, "original"), step));
+    } else if (key == "stick_deadzone") {
+        draft_.set(key, cycle(stick_choices(), draft_.get(key, cfg_.port ? cfg_.port->stick_deadzone : "original"), step));
     } else if (key == "camera_speed") {
         draft_.set(key, std::to_string(std::clamp(draft_.get_int(key, 50) + step * 10, 10, 100)));
     } else if (key == "rumble" || key == "volume") {

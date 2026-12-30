@@ -132,6 +132,37 @@ inline CameraStick& camera_stick() {
     return s;
 }
 
+// How the host's keys and pads become the guest's controller, where a port or its settings decide it instead of the
+// bindings file, which all games share (dreamcomp). -1: as the file says. Read before each poll.
+struct PadFeel {
+    int trigger_ramp = -1;  // 0: a key or button on a trigger is fully down at once, 1: rises over 150 ms
+    int round_stick = -1;   // percent: a round dead zone for the left stick instead of one per axis
+};
+inline PadFeel& pad_feel() {
+    static PadFeel f;
+    return f;
+}
+
+// The pads as they are at the very start of a game's step (dreamcomp). A game reads its controller through a transfer
+// that began a vblank earlier or more; a port whose hook sits where the step takes its pads can have them from now.
+struct StepPads {
+    struct Now {
+        std::uint16_t buttons = 0;  // held, in the controller's bit order, 1 = down
+        std::uint16_t tapped = 0;   // went down since the last call, whether still down or not
+        std::uint8_t l = 0, r = 0, l_most = 0, r_most = 0;  // the triggers now, and their furthest since the last call
+        std::uint8_t x = 0x80, y = 0x80;
+    };
+    // Also show the picture and wait for the next frame's time here, just before reading, when the step starts between
+    // vblank-in and vblank-out; otherwise that wait falls inside the step, after its pads were read.
+    bool wait_here = false;
+    // Set by the launcher with a window. False: no fresh pads (scripted presses are held, no window).
+    std::function<bool(Now&)> begin;
+};
+inline StepPads& step_pads() {
+    static StepPads s;
+    return s;
+}
+
 inline std::vector<Extension*>& extensions() {
     static std::vector<Extension*> list;
     return list;

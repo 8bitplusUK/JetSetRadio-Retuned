@@ -23,6 +23,7 @@
 #include <bit>
 #include <bitset>
 #include <cmath>
+#include <fstream>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +36,7 @@
 #undef near
 #endif
 #include "dream/runtime/extra_pass.h"
+#include "dream/runtime/input_trace.h"
 #include "dream/runtime/host_ext.h"
 #include "dream/runtime/hle/bios.h"
 #include "dream/runtime/pvr/core.h"
@@ -836,7 +838,135 @@ void redraw_switch(bool smooth, bool redraw) {
     if (smooth && tags.enabled && !tags.points.empty() && !extra.wanted) tags.keep_points = true;
 }
 
+// How far L and R are pulled before they count: the pad library's own two limits, set once at start-up. The travel itself
+// stays as it is for the graffiti editor. In bytes of 255, after the 20 % dead zone of the bindings: 32 is 30 % of the
+// travel, 16 is 25 %. Original: 192 (80 %) and 160 (70 %).
+void trigger_pull(dream::Memory& m, bool small) {
+    constexpr std::uint32_t kPressed = 0x8C33ACA8u, kReleased = 0x8C33ACA9u;
+    const std::uint32_t now = m.read8(kPressed) | m.read8(kReleased) << 8;
+    constexpr std::uint32_t kOriginal = 192u | 160u << 8, kShort = 32u | 16u << 8;
+    if (now != (small ? kOriginal : kShort)) return;  // already right, or not set up yet
+    m.write8(kPressed, small ? 32 : 192);
+    m.write8(kReleased, small ? 16 : 160);
+}
+
+// The step's pads from the moment it starts (docs/GAME-INTERNALS.md "Control delay"). The library's record is changed only
+// while the game copies it, so what the library works out next is as before; what was held is remembered here.
+struct FreshPads {
+    bool on = false;
+    std::uint32_t record = 0;  // the library took a controller's reply apart since the last step
+    std::uint32_t held = 0;    // as given to the game in the last step
+    std::array<std::uint32_t, 5> kept{};
+    std::uint32_t changed = 0;
+    static constexpr std::uint32_t kWords[5] = {8u, 16u, 20u, 24u, 28u};
+    // Trigger pull "short": pulled counts from the usual limit, or this much further than it had come up; let go once it has
+    // come up by kEase from its furthest, wherever that was. So a second pull counts without letting go entirely.
+    static constexpr std::uint32_t kEase = 64u, kPull = 40u;
+    std::array<std::uint32_t, 2> turn{};  // L, R: the furthest while held, the least while not
+    bool short_pull(std::size_t which, bool was, std::uint32_t value, std::uint32_t most, std::uint32_t press, std::uint32_t release) {
+        std::uint32_t& t = turn[which];
+        if (was) {
+            t = std::max({t, value, most});
+            if (value > release && value + kEase > t) return true;
+            t = value;
+            return false;
+        }
+        const std::uint32_t high = std::max(value, most);
+        t = std::min(t, value);
+        if (high < press || (t > release && high < t + kPull)) return false;
+        t = high;
+        return true;
+    }
+    void begin(dream::Memory& m) {
+        dream::host::StepPads::Now now;
+        const auto& step = dream::host::step_pads();
+        const std::uint32_t at = std::exchange(record, 0u);
+        const bool fresh = on && step.begin && step.begin(now);
+        if (!at) return;
+        if (!fresh || m.read32(0x8C33ACA4u) != 0) {
+            held = m.read32(at + 8u);
+            turn = {m.read16(at + 26u), m.read16(at + 24u)};
+            return;
+        }
+        const std::uint32_t press = m.read8(0x8C33ACA8u), release = m.read8(0x8C33ACA9u);
+        const auto trigger = [&](std::uint32_t bit, std::uint32_t value, std::uint32_t most) {
+            const bool was = (held & bit) != 0;
+            if (press == 32u) return short_pull(bit == 0x20000u ? 0 : 1, was, value, most, press, release) ? bit : 0u;
+            const bool down = value >= press || (value > release && was) || (!was && most >= press);
+            return down ? bit : 0u;
+        };
+        // A tap that is over already counts for this step, unless the button was down in the last one.
+        const std::uint32_t down = now.buttons | (now.tapped & ~held) | trigger(0x20000u, now.l, now.l_most) | trigger(0x10000u, now.r, now.r_most);
+        const auto axis = [](std::uint8_t v) { return static_cast<std::uint32_t>(v - 128) & 0xFFFFu; };
+        const std::array<std::uint32_t, 5> words{down, down & ~held, held & ~down, now.r | static_cast<std::uint32_t>(now.l) << 16,
+                                                 axis(now.x) | axis(now.y) << 16};
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            kept[i] = m.read32(at + kWords[i]);
+            m.write32(at + kWords[i], words[i]);
+        }
+        changed = at;
+        held = down;
+        auto& trace = dream::InputTrace::get();
+        trace.pad_copied(static_cast<unsigned>(trace.read), static_cast<unsigned>(trace.read >> 8));
+    }
+    void end(dream::Memory& m) {
+        if (const std::uint32_t at = std::exchange(changed, 0u))
+            for (std::size_t i = 0; i < kept.size(); ++i) m.write32(at + kWords[i], kept[i]);
+    }
+    // JSR_PAD_REPLAY=LOG: for tests, every step gets the pads that a run with JSR_PAD_LOG=1 wrote down.
+    void replay(dream::Memory& m, std::uint64_t vblank) {
+        static const auto pads = [] {
+            std::map<std::uint64_t, std::array<std::uint32_t, 5>> all;
+            if (const char* name = std::getenv("JSR_PAD_REPLAY")) {
+                std::ifstream in(name);
+                for (std::string line; std::getline(in, line);) {
+                    unsigned long long v = 0;
+                    unsigned h = 0, p = 0, r = 0;
+                    int right = 0, left = 0, x = 0, y = 0;
+                    if (std::sscanf(line.c_str(), "pad %llu held %x pressed %x released %x R %d L %d stick %d %d", &v, &h, &p, &r, &right, &left, &x, &y) == 8)
+                        all[v] = {h, p, r, static_cast<std::uint32_t>(right) | static_cast<std::uint32_t>(left) << 16,
+                                  (static_cast<std::uint32_t>(x) & 0xFFFFu) | static_cast<std::uint32_t>(y) << 16};
+                }
+                std::printf("pad replay: %zu changes\n", all.size());
+            }
+            return all;
+        }();
+        const auto next = pads.upper_bound(vblank);
+        if (next == pads.begin()) return;
+        end(m);
+        constexpr std::uint32_t kPad = 0x8C33A764u;
+        const auto& words = std::prev(next)->second;
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            kept[i] = m.read32(kPad + kWords[i]);
+            m.write32(kPad + kWords[i], words[i]);
+        }
+        changed = kPad;
+    }
+} g_fresh;
+
+// Settings `fresh_pads` and `late_wait`, for comparing. JSR_FEEL_TEST=1: F9 turns both off and on in play, with a sound: high = on.
+void fresh_settings(dreamcomp::Settings& s) {
+    static bool on = true;
+#ifdef _WIN32
+    static const bool test = std::getenv("JSR_FEEL_TEST") != nullptr;
+    static bool held = false;
+    unsigned long owner = 0;
+    if (test) GetWindowThreadProcessId(GetForegroundWindow(), &owner);
+    const bool down = test && owner == GetCurrentProcessId() && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+    if (down && !held) {
+        on = !on;
+        std::thread([up = on] { Beep(up ? 1200 : 500, 120); }).detach();
+        std::printf("fresh pads: %s at vblank %llu\n", on ? "on" : "off", static_cast<unsigned long long>(g_cam.vblank));
+    }
+    held = down;
+#endif
+    g_fresh.on = on && s.get_bool("fresh_pads", true);
+    dream::host::step_pads().wait_here = g_fresh.on && s.get_bool("late_wait", true);
+}
+
 void camera_settings(dream::System& sys, dreamcomp::Settings& s) {
+    fresh_settings(s);
+    trigger_pull(sys.memory, s.get("trigger_pull", "original") == "short");
     ++g_cam.vblank;
     redraw_switch(dreamcomp::smooth60_on(s), s.get("smooth60", "") == "redraw");
     g_boost.vblank = g_cam.vblank;
@@ -1024,6 +1154,8 @@ const dreamcomp::PortInfo kInfo = [] {
     p.draw_tags = true;
     p.redraw60 = true;
     p.camera_stick = true;
+    p.pad_feel = p.trigger_pull = true;
+    p.stick_deadzone = "10";  // owner, 2026-12-30: 5 and 10 both right on their controller
     p.on_vblank = &camera_settings;
     // Frame interpolation off by default (fps = 60; a player can still choose auto or 120). On the
     // owner's 175 Hz display the default (auto) blended frames, and the blended frames tore moving
@@ -2090,7 +2222,40 @@ DC_HOOK_ENTRY(draw_pass) {
     state.put_back();
     return false;
 }
+DC_HOOK_ENTRY(draw_over) {
+    dream::InputTrace::get().drawn();
+    return false;
+}
+// The control delay log (DREAM_INPUT_LOG): only looks. r5: what the library knows of one controller, r6: its number.
+DC_HOOK_ENTRY(pad_reply) {
+    if (auto& trace = dream::InputTrace::get(); trace.on && c.r[6] == 0) {
+        const std::uint32_t reply = m.read32(c.r[5] + 8u) + 8u;
+        trace.pad_copied(m.read8(reply + 6u), m.read8(reply + 7u));
+    }
+    if (c.r[6] == 0) g_fresh.record = c.r[4];
+    return false;
+}
+DC_HOOK_ENTRY(read_pads) {
+    g_fresh.begin(m);
+    g_fresh.replay(m, g_cam.vblank);
+    // JSR_PAD_LOG=1: the pad as the step gets it, whenever it changes: held, newly pressed, released, R, L, stick, its length.
+    static const bool log = std::getenv("JSR_PAD_LOG") != nullptr;
+    if (log) {
+        constexpr std::uint32_t kPad = 0x8C33A764u;
+        const auto at = [&](std::uint32_t o) { return static_cast<int>(static_cast<std::int16_t>(m.read16(kPad + o))); };
+        static std::array<int, 7> last{};
+        const std::array<int, 7> now{static_cast<int>(m.read32(kPad + 8)), static_cast<int>(m.read32(kPad + 16)), static_cast<int>(m.read32(kPad + 20)),
+                                     at(24), at(26), at(28), at(30)};
+        if (std::exchange(last, now) != now)
+            std::printf("pad %llu held %05x pressed %05x released %05x R %d L %d stick %d %d length %.3f\n", static_cast<unsigned long long>(g_cam.vblank),
+                        now[0], now[1], now[2], now[3], now[4], now[5], now[6],
+                        std::min(1.0, std::hypot(now[5], now[6]) / dreamcomp::read_f32(m, 0x8C0B2ECCu)));
+    }
+    dream::InputTrace::get().step();
+    return false;
+}
 DC_HOOK_ENTRY(update_pass) {
+    g_fresh.end(m);
     if (g_redraw_test >= 3 && dream::ExtraPass::get().wanted) g_halfway.capture(m);
     return false;
 }

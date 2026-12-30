@@ -22,7 +22,7 @@ constexpr std::uint32_t kTimerTask = 33u, kPlayers = 0x6Au;
 constexpr std::uint32_t kHasMatrix = 4u, kNew = 0x40u;
 constexpr std::uint32_t kMatrix = 0x2Cu;
 constexpr std::uint32_t kModel = 0x560u, kPose = 0x594u, kHeadOn = 0x620u, kHead = 0x62Cu;  // of a player
-constexpr std::uint32_t kCarDraw = 0x8C06B8C4u, kWalkerDraw = 0x8C08A13Cu, kWalkerDrawEnd = 0x8C08A80Cu;
+constexpr std::uint32_t kLiftDraw = 0x8C0F948Cu, kCarDraw = 0x8C06B8C4u, kWalkerDraw = 0x8C08A13Cu, kWalkerDrawEnd = 0x8C08A80Cu;
 constexpr float kCut = 120.0f;  // farther than this in one step is no movement
 
 bool in_ram(std::uint32_t a) { return (a & 0x1F000000u) == 0x0C000000u && (a & 3u) == 0; }
@@ -130,6 +130,7 @@ void Halfway::capture(dream::Memory& m) {
     moved_.clear();
     poses_.clear();
     cars_.clear();
+    lifts_.clear();
     walkers_.clear();
     if (no_play(m)) {
         steady_ = 0;
@@ -148,6 +149,8 @@ void Halfway::capture(dream::Memory& m) {
         if (draw == kCarDraw)
             cars_.push_back({task, m.read32(task + 0x7Cu), m.read32(task + 0x8Cu), m.read32(task + 0x6Cu),
                              m.read32(task + 0xACu), 0});
+        else if (draw == kLiftDraw)
+            lifts_.push_back({task, m.read32(task + 0xA0u), m.read32(task + 0xA8u), m.read32(task + 0x6Cu), m.read32(task + 0xACu), 0});
         else if (is_walker(draw))
             walkers_.push_back({task, m.read32(task + 0xD4u), m.read32(task + 0xE0u), m.read32(task + 0x9Cu),
                                 m.read32(task + 0xE4u), m.read32(task + 0xACu)});
@@ -260,6 +263,14 @@ void Halfway::apply(dream::Memory& m, float t) {
             continue;
         write_f32(m, c.task + 0xACu, from + (to - from) * t);
         ++counts.traffic;
+    }
+    // The lift of Grind Square: its matrix stays, it goes up and down along an animation, a frame a step.
+    for (const Phase& l : lifts_) {
+        const float from = std::bit_cast<float>(l.frame), to = read_f32(m, l.task + 0xACu);
+        if (cut.count(l.task) || m.read32(l.task + 0xA0u) != l.model || m.read32(l.task + 0xA8u) != l.motion ||
+            !(std::fabs(to - from) <= 2.0f))
+            continue;
+        write_f32(m, l.task + 0xACu, from + (to - from) * t);
     }
     for (const Phase& w : walkers_) {
         const std::uint32_t motion = m.read32(w.task + 0xE0u);

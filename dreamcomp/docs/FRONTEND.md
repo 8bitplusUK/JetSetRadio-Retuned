@@ -101,7 +101,7 @@ containers) in regions: launcher list; panel tab bar, rows, footer; dialog butto
 
 ## Settings keys
 
-`disc`, `scale`, `aspect` (`original`/`expanded`), `fullscreen`, `fps`, `frame_timing` (`display`/`exact`), `latency` (`standard`/`low`), `rumble`, `camera_stick`, `camera_speed` (percent), `camera_invert_x`, `camera_invert_y` (Controls page, only with `PortInfo::camera_stick`; live), `volume`, `clip`, `hud_fix`,
+`disc`, `scale`, `aspect` (`original`/`expanded`), `fullscreen`, `fps`, `frame_timing` (`display`/`exact`), `latency` (`standard`/`low`), `rumble`, `camera_stick`, `camera_speed` (percent), `camera_invert_x`, `camera_invert_y` (Controls page, only with `PortInfo::camera_stick`; live), `trigger_ramp`, `stick_deadzone` (`original` / percent of a round one; Controls page, only with `PortInfo::pad_feel`; live), `trigger_pull` (`original` / `short`; only with `PortInfo::trigger_pull`; live), `volume`, `clip`, `hud_fix`,
 `hud_layout`, `picture_folder` (last folder a picture was chosen from), `texture_pack`, `dump_textures`, `mods` (ARCHITECTURE.md § Settings).
 
 ## How it is built

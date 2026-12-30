@@ -101,4 +101,8 @@ struct Bindings {
     static Bindings from_text(std::string_view text, std::string* warnings = nullptr);
 };
 
+// A round dead zone for a stick (dreamcomp): the direction stays as pushed, where a dead zone on each axis pulls it onto
+// the nearer axis. `dead` 0..0.9 of the travel. Full length from 95 % of the travel, which worn sticks still reach.
+void round_dead_zone(float& x, float& y, float dead) noexcept;
+
 }  // namespace dream::render

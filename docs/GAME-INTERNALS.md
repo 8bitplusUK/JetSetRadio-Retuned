@@ -109,6 +109,18 @@ Checked by script on copies: load and save on both cards, only the chosen card c
 sent as often as without the second card, and without that file everything is as before. The graffiti
 importer works on card 1 only.
 
+## Control delay
+
+The library's pad records: `0x8C33A764`, 52 bytes each: +8 held, +12 not held, +16 newly pressed, +20 released, +24 R, +26 L (16 bits, 0 to 255),
++28 / +30 stick (-128 to 127), +44 held before. `0x8C28ACB6` fills them once per step, after the wait; `0x8C28AA7C` takes one controller's reply apart;
+`0x8C0B2DE0` copies them for the game (which record: table `0x8C1CE128`). L / R count as pressed from the byte at `0x8C33ACA8` (192), released at or below `0x8C33ACA9` (160), both set
+once at start-up; `trigger_pull = short` writes 32 and 16 there, so the travel itself stays true. The dash needs a stick length
+(`0x8C2E6130`, 0 to 1) over about 0.9. `JSR_PAD_LOG=1` logs the record at each step.
+In the original order four steps in five use a pad read one vblank older than need be (`docs/findings/responsive-controls-phase-0.md`). With
+`fresh_pads` (default on) the hook at `0x8C0B2DE0` writes the pads as they are now into the record while the game copies it, and puts the
+library's own values back afterwards; with `late_wait` (default on) the wait for the next frame's time comes just before that
+(`docs/findings/responsive-controls-phase-2.md`). Scripted presses (`--press`) go the old way.
+
 ## Frame rate
 
 The game draws 30 pictures a second on a 60 Hz signal: the owner's 80.7 s session (2026-12-22b) had

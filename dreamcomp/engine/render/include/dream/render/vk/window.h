@@ -20,6 +20,7 @@
 
 struct SDL_Window;
 struct SDL_Gamepad;
+struct SDL_Joystick;
 
 namespace dream::render::vk {
 
@@ -101,6 +102,10 @@ public:
     // True while the user has not closed the window; pumps the event queue and refreshes the
     // control state below.
     bool poll();
+    // Only the game's controls, as they are now (dreamcomp): no events, no hotkeys, so it may be called between two polls.
+    void poll_pads();
+    // Controls whose key or button went down since the last call, one bit each, whether still down or not (dreamcomp).
+    std::uint32_t take_taps(unsigned player) noexcept;
     // Borderless fullscreen on the window's display (dreamcomp). Alt+Enter toggles it in poll().
     void set_fullscreen(bool on) noexcept;
     bool fullscreen() const noexcept { return fullscreen_; }
@@ -174,6 +179,12 @@ public:
     // milliseconds (0 stops). No-op without a pad or rumble motor.
     void rumble(unsigned player, float strength, unsigned ms) noexcept;
     float rumble_scale = 1.0f;
+    // What a port decides instead of the bindings file (host_ext.h PadFeel, dreamcomp); -1: the file's.
+    int ramp_override = -1;        // 0 / 1: a key or button on a trigger is down at once / rises over 150 ms
+    int round_stick_percent = -1;  // the size of a round dead zone for the left stick, in place of one per axis
+    // DREAM_VIRTUAL_PAD="7500 lefttrigger 0.3,7600 a 1,...": a gamepad for tests, the only one then. Moves its axes and
+    // buttons (SDL's names, -1..1) at these vblanks, through the same way as a real one. Called before a poll.
+    void virtual_pad(std::uint64_t vblank);
 
     bool pad_held(PadControl c) const noexcept;
     bool pad_pressed(PadControl c) const noexcept;
@@ -279,6 +290,16 @@ private:
     // by the measured frame interval, so a fast host does not ramp faster than a slow one.
     float ramp_[kMaxPlayers][kPadControlCount]{};
     std::uint64_t last_poll_ns_ = 0;
+    std::uint32_t taps_[kMaxPlayers]{};
+    struct VirtualMove {
+        std::uint64_t at;
+        std::string what;
+        float value;
+    };
+    std::vector<VirtualMove> virtual_moves_;
+    std::size_t virtual_next_ = 0;
+    SDL_Joystick* virtual_pad_ = nullptr;
+    bool virtual_tried_ = false;
 
     std::vector<SDL_Gamepad*> pads_;
     std::vector<std::string> devices_;

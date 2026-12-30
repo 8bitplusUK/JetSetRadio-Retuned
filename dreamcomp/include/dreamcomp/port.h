@@ -141,6 +141,14 @@ struct PortInfo {
     // `camera_invert_y`. The port reads them, e.g. in on_vblank; they change at once.
     bool camera_stick = false;
 
+    // How the triggers and the left stick answer, on the menu's Controls page (live): `trigger_ramp` (default off here: a key
+    // or button on L or R is down at once), `stick_deadzone` = `original` (each axis by itself, the bindings file's size) or
+    // the percentage of a round one. With `trigger_pull` also `trigger_pull` = `original` / `short`: how far an analogue
+    // trigger is pulled before the game counts it, which the port must do. false: the bindings file decides.
+    bool pad_feel = false;
+    bool trigger_pull = false;
+    const char* stick_deadzone = "original";  // the default of that setting
+
     // The port can draw its cel-shading outlines thicker: the menu's Display page then offers the
     // setting `outline` (times the game's own thickness, 1 to 3). The port reads it each vblank.
     bool outline = false;

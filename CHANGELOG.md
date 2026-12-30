@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.1 (2026-12-30)
+
+Notes: [docs/releases/1.2.1.md](docs/releases/1.2.1.md).
+
+- Quicker controls in all three frame rate modes: about 25 to 40 ms less from reading the pad to the picture. The game still runs at 30 steps a second.
+- Very short presses on a controller are no longer lost.
+- L and R on keys act at once; Controls > Gradual L / R keys brings the old way back.
+- Stick dead zone (Controls): round and 10 % by default, so full diagonals reach full speed. Original and other sizes can be chosen.
+- Trigger pull (Controls): Original, or Short for quick pulls.
+- Fixed with Redraw 60: the lift in Grind Square moved unevenly.
+
 ## 1.2.0 (2026-12-29)
 
 Notes: [docs/releases/1.2.0.md](docs/releases/1.2.0.md).

@@ -55,6 +55,6 @@ private:
     std::uint32_t roll_ = 0, angle_ = 0;
     std::vector<Moved> moved_;
     std::vector<Pose> poses_;
-    std::vector<Phase> cars_, walkers_;
+    std::vector<Phase> cars_, lifts_, walkers_;
     std::unordered_map<std::uint32_t, float> walk_;
 };

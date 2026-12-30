@@ -5,6 +5,8 @@
 
 #include "doctest.h"
 
+#include <cmath>
+
 using namespace dream::render;
 
 TEST_CASE("every control has a distinct file key and label") {
@@ -127,4 +129,27 @@ TEST_CASE("an empty value unbinds deliberately, and survives a round trip") {
 TEST_CASE("a silly dead zone is clamped, not obeyed") {
     CHECK(Bindings::from_text("deadzone = 5000\n").deadzone_percent == 90);
     CHECK(Bindings::from_text("deadzone = -3\n").deadzone_percent == 0);
+}
+
+TEST_CASE("a round dead zone keeps the direction, and full tilt is full length") {
+    for (float dead : {0.0f, 0.05f, 0.2f, 0.3f})
+        for (int deg = 0; deg < 360; deg += 5) {
+            const float a = static_cast<float>(deg) * 3.14159265f / 180.0f;
+            for (float len : {0.1f, 0.25f, 0.5f, 0.8f, 0.95f, 1.0f, 1.3f}) {
+                float x = len * std::cos(a), y = len * std::sin(a);
+                round_dead_zone(x, y, dead);
+                const float out = std::sqrt(x * x + y * y);
+                if (len <= dead) {
+                    CHECK(out == 0.0f);
+                    continue;
+                }
+                CHECK(std::abs(x * std::sin(a) - y * std::cos(a)) < 1e-4f);  // same direction
+                CHECK(out <= 1.0001f);
+                if (len >= 0.95f)
+                    CHECK(out > 0.999f);
+            }
+        }
+    float x = 0.0f, y = 0.0f;
+    round_dead_zone(x, y, 0.0f);
+    CHECK(x == 0.0f);
 }
