@@ -22,6 +22,13 @@ struct InputTrace {
     }
     const char* const file = std::getenv("DREAM_INPUT_LOG");
     const bool on = file && *file;
+    // The same way timed for the figures on the screen (host_ext.h Stats), without records: milliseconds from the read a
+    // step used to its own (not the in-between) picture, summed up. Right when the step reads its pads itself (StepPads).
+    bool live = false;
+    double live_ms = 0.0;
+    unsigned live_n = 0;
+    std::chrono::steady_clock::time_point read_at{}, step_read_at[16]{};
+    std::uint64_t shown_step = 0;
     std::function<std::uint64_t()> vblank, cycles;  // the console's own time
     const void* pad = nullptr;                      // the first player's controller
 
@@ -46,6 +53,8 @@ struct InputTrace {
     // The host's pads were read into `state`.
     template <class State>
     void host_read(State& state) {
+        if (live)
+            read_at = std::chrono::steady_clock::now();
         if (!on)
             return;
         add('H', ++read);
@@ -69,20 +78,29 @@ struct InputTrace {
             add('G', copied = whole(low, high));
     }
     void step() {  // the id is the step's; the read it uses is that of the G before it
-        if (on)
+        if (on || live) {
             add('S', ++steps);
+            step_read_at[steps % 16] = read_at;
+        }
     }
     void drawn() {
-        if (on)
+        if (on || live)
             add('D', drawn_step = steps);
     }
     void render() {
-        if (on)
+        if (on || live)
             add('R', rendered_step = drawn_step);
     }
     void presented(char what) {
         if (on)
             add(what, rendered_step);
+        if (!live || what != 'P' || rendered_step == shown_step || steps - rendered_step >= 16)
+            return;
+        shown_step = rendered_step;
+        const auto from = step_read_at[shown_step % 16];
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+        if (from.time_since_epoch().count() && ms < 500.0)  // more: the game was held still
+            live_ms += ms, ++live_n;
     }
     void save() {
         if (!on || records.empty())

@@ -517,3 +517,32 @@ body.ingame.compact #modal.confirm { width: 460dp; margin-left: -230dp; }
 .tinfo { width: 210dp; font-size: 17dp; color: #9aa0a8; }
 .prow:focus .tinfo { color: #ffffff; }
 #panel.pictures .pnote { padding: 18dp 22dp; font-size: 18dp; }
+
+/* ==== Photo Mode over the held game (dreamcomp photo_guides.cpp) ============================== */
+#ph-tag {
+	left: 24dp;
+	height: 42dp;
+	line-height: 42dp;
+	padding: 0 26dp;
+	font-family: "Archivo Black";
+	font-weight: normal;
+	font-size: 18dp;
+	letter-spacing: 1dp;
+	text-transform: uppercase;
+	background-color: transparent;
+	decorator: tiled-horizontal(hud-cap-l, hud-solid, hud-cap-r);
+	image-color: #169fe6;
+}
+#ph-keys, #ph-text {
+	font-family: Rajdhani;
+	font-weight: 700;
+	font-size: 18dp;
+	letter-spacing: 1dp;
+	text-transform: uppercase;
+	padding: 0 28dp;
+	background-color: transparent;
+	decorator: tiled-horizontal(hud-cap-l, hud-solid, hud-cap-r);
+	image-color: rgba(28, 30, 34, 215);
+}
+#ph-text { image-color: rgba(22, 159, 230, 240); }
+#ph-toast.bad #ph-text { background-color: transparent; image-color: rgba(176, 48, 40, 245); }

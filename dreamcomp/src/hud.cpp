@@ -480,6 +480,26 @@ void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float a
     }
 }
 
+unsigned remove(dream::render::Frame& frame, const PortInfo::HudRule& rule) {
+    unsigned gone = 0;
+    for (auto& list : frame.lists)
+        gone += static_cast<unsigned>(std::erase_if(list, [&](const dream::render::Polygon& p) {
+            const std::uint32_t type = p.pcw >> 29;
+            if (p.count == 0 || !(type == 5u || (rule.polygons && type == 4u)))
+                return false;
+            if (p.draw != 0 && p.draw < frame.draws.size() && frame.draws[p.draw].projected != 0)
+                return false;
+            const float z = frame.vertices[p.first].z;
+            if (z < rule.overlay_z)
+                return false;
+            for (std::uint32_t i = 1; i < p.count; ++i)
+                if (frame.vertices[p.first + i].z != z)
+                    return false;
+            return true;
+        }));
+    return gone;
+}
+
 void fit_4x3(dream::render::Frame& frame, float aspect, bool black_sides) {
     const float k = (4.0f / 3.0f) / aspect;
     constexpr float kSlack = 0.5f;  // art ending on the last pixel column counts as reaching it

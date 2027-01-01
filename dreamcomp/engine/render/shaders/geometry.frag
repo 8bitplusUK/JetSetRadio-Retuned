@@ -42,6 +42,17 @@ layout(set = 1, binding = 1, std430) coherent buffer Nodes {
 };
 #endif
 
+// -DBOUND (dreamcomp): gl_Position.z is a depth no pixel of the strip exceeds (geometry.vert). A solid pixel still
+// writes its own depth, but one whose bound is hidden need not be shaded. A translucent one has no depth of
+// its own here: it is stored unless its bound is behind the solid surface, and the resolve tests it exactly.
+#ifdef BOUND
+#ifdef OIT
+layout(early_fragment_tests) in;
+#else
+layout(depth_less) out float gl_FragDepth;
+#endif
+#endif
+
 layout(location = 0) in vec4 v_base;
 layout(location = 1) in vec4 v_offset;
 layout(location = 2) in vec3 v_uv;

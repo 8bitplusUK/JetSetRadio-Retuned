@@ -35,20 +35,6 @@ public:
     }
 };
 
-// SDL may call the dialog callback on another thread; the main loop picks the result up.
-struct DialogResult {
-    std::mutex m;
-    bool ready = false;
-    std::string path;  // empty: cancelled
-};
-
-void SDLCALL dialog_done(void* user, const char* const* files, int /*filter*/) {
-    auto* r = static_cast<DialogResult*>(user);
-    std::lock_guard<std::mutex> lock(r->m);
-    r->ready = true;
-    r->path = (files && files[0]) ? files[0] : "";
-}
-
 std::vector<std::string> split(const char* s, char sep) {
     std::vector<std::string> out;
     if (!s)
@@ -127,6 +113,9 @@ public:
             outcome_ = Outcome::Start;
             done_ = true;
         };
+        host.pick_folder = [this](const std::string& start) {
+            SDL_ShowOpenFolderDialog(dialog_done, &folder_dialog_, window_, start.empty() ? nullptr : start.c_str(), false);
+        };
         host.exit_game = [this] {
             outcome_ = Outcome::Quit;
             done_ = true;
@@ -176,21 +165,15 @@ public:
 
     void pick_picture() {
         static const SDL_DialogFileFilter filters[] = {
+#ifdef _WIN32
             {"Pictures (*.png, *.jpg, *.bmp, *.gif, *.webp, *.tif)", "png;jpg;jpeg;jfif;bmp;gif;webp;tif;tiff;heic;avif"},
+#else
+            {"Pictures (*.png, *.jpg, *.bmp, *.gif)", "png;jpg;jpeg;jfif;bmp;gif"},
+#endif
             {"All files", "*"}};
         const std::string start = ctx_.settings->get("picture_folder");
         SDL_ShowOpenFileDialog(dialog_done, &picture_dialog_, window_, filters, 2,
                                start.empty() ? nullptr : start.c_str(), false);
-    }
-
-    // What a file dialog answered since the last call.
-    static bool answered(DialogResult& d, std::string& path) {
-        std::lock_guard<std::mutex> lock(d.m);
-        if (!d.ready)
-            return false;
-        d.ready = false;
-        path = d.path;
-        return true;
     }
 
     bool map_mouse(float wx, float wy, float& cx, float& cy) const {
@@ -339,10 +322,12 @@ public:
                 while (!done_ && SDL_PollEvent(&ev)) handle(ev);
             }
             std::string picked;
-            if (answered(dialog_, picked))
+            if (dialog_.take(picked))
                 ui_->disc_picked(picked);
-            if (answered(picture_dialog_, picked))
+            if (picture_dialog_.take(picked))
                 ui_->picture_picked(picked);
+            if (folder_dialog_.take(picked) && !picked.empty())
+                ui_->folder_picked(picked);
             ui_->tick();
             if (!done_ && !(ui_->dirty()))
                 scripted_input();
@@ -439,7 +424,7 @@ public:
 private:
     const LaunchContext& ctx_;
     std::unique_ptr<MenuUi> ui_;
-    DialogResult dialog_, picture_dialog_;
+    DialogResult dialog_, picture_dialog_, folder_dialog_;
     std::vector<SDL_Gamepad*> open_pads_;
     std::vector<std::string> script_;
     std::uint64_t script_at_ = 0;

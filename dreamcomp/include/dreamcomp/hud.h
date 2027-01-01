@@ -111,6 +111,10 @@ struct Stats {
 void correct(dream::render::Frame& frame, const PortInfo::HudRule& rule, float aspect, bool edges,
              bool apply, const Overrides& overrides, Snapshot* snapshot, Stats& stats);
 
+// Takes the HUD out of a picture (a photo mode): every flat piece in front of the scene that is no model of the game's
+// world. How many went.
+unsigned remove(dream::render::Frame& frame, const PortInfo::HudRule& rule);
+
 // A frame drawn for 4:3 on a picture of `aspect` (PortInfo::keep_4x3): every vertex moves about
 // the centre, so the whole screen keeps its proportions. Untextured layers (pieces at one 1/w)
 // that reach both sides of the 640-wide screen are backgrounds: their vertices on or past a side

@@ -10,6 +10,7 @@ add_library(dream_render STATIC
   src/texture.cpp
   src/texture_pack.cpp
   src/png.cpp
+  src/edges.cpp
   src/framebuffer.cpp
   src/background.cpp
   src/fog.cpp
@@ -25,7 +26,7 @@ add_library(dream::render ALIAS dream_render)
 
 # The device-independent half is tested on every runner, with or without a GPU.
 if(DREAM_BUILD_TESTS)
-  add_executable(dream_render_tests tests/test_display_list.cpp tests/test_texture.cpp tests/test_framebuffer.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp tests/test_png.cpp tests/test_texture_pack.cpp tests/test_track.cpp ${DREAM_ROOT}/runtime/tests/test_main.cpp)
+  add_executable(dream_render_tests tests/test_display_list.cpp tests/test_texture.cpp tests/test_framebuffer.cpp tests/test_tsp.cpp tests/test_background.cpp tests/test_fog.cpp tests/test_overlay.cpp tests/test_input.cpp tests/test_input_menu.cpp tests/test_png.cpp tests/test_edges.cpp tests/test_texture_pack.cpp tests/test_track.cpp ${DREAM_ROOT}/runtime/tests/test_main.cpp)
   target_link_libraries(dream_render_tests PRIVATE dream::render)
   target_include_directories(dream_render_tests SYSTEM PRIVATE ${DREAM_ROOT}/third_party/doctest)
   dream_target_defaults(dream_render_tests)
@@ -54,6 +55,9 @@ set(_dream_shader_builds
   "triangle_vert|triangle.vert|" "triangle_frag|triangle.frag|"
   "geometry_vert|geometry.vert|" "geometry_frag|geometry.frag|"
   "geometry_oit_frag|geometry.frag|-DOIT=1"
+  "geometry_bound_frag|geometry.frag|-DBOUND=1"
+  "geometry_oit_bound_frag|geometry.frag|-DOIT=1 -DBOUND=1"
+  "modvol_bound_frag|modvol.frag|-DBOUND=1" "modvol_flat_frag|modvol.frag|-DFLAT=1"
   "present_vert|present.vert|" "present_frag|present.frag|"
   "modvol_vert|modvol.vert|" "modvol_frag|modvol.frag|"
   "oit_resolve_vert|oit_resolve.vert|" "oit_resolve_frag|oit_resolve.frag|")
@@ -86,6 +90,7 @@ foreach(_entry ${_dream_shader_builds})
   set(_defs)
   if(_nparts GREATER 2)
     list(GET _parts 2 _defs)
+    separate_arguments(_defs)
   endif()
   set(_out ${_spv_dir}/${_sym}.h)
   # glslc -mfmt=c emits a bare initialiser list; wrap it in a declaration so the header can just

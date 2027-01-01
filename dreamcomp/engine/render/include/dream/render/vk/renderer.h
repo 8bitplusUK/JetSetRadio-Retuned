@@ -144,6 +144,9 @@ private:
     // and the layout with both sets (set 0 and the push range identical to layout_, so a bound
     // set 0 stays valid across the switch).
     VkShaderModule fs_oit_ = VK_NULL_HANDLE;
+    // Hidden pixels skipped before shading (dreamcomp; renderer.cpp "depth bound"); null where that is off.
+    VkShaderModule fs_bound_ = VK_NULL_HANDLE, fs_oit_bound_ = VK_NULL_HANDLE, mv_fs_bound_ = VK_NULL_HANDLE,
+                   mv_fs_flat_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout oit_set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout oit_layout_ = VK_NULL_HANDLE;
     std::unordered_map<PipelineKey, VkPipeline, KeyHash> pipelines_;

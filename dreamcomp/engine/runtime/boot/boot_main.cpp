@@ -21,6 +21,7 @@
 #endif
 #include <ctime>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <set>
@@ -65,6 +66,8 @@
 #include <thread>
 #ifdef DREAM_WITH_RENDERER
 #include "dream/render/background.h"
+#include "dream/render/edges.h"
+#include "dream/render/png.h"
 #include "dream/render/display_list.h"
 #include "dream/render/framebuffer.h"
 #include "dream/render/interpolate.h"
@@ -553,6 +556,11 @@ struct Live {
             error = overlay_presenter.error();
             return false;
         }
+        corner_presenter.overlay_layer = true;
+        if (!corner_presenter.create(window.context(), window.render_pass())) {
+            error = corner_presenter.error();
+            return false;
+        }
         // dreamcomp: pipelines from earlier runs, created now rather than mid-game.
         // DREAM_NO_PIPELINE_CACHE=1 starts cold, for measuring.
         if (!std::getenv("DREAM_NO_PIPELINE_CACHE")) {
@@ -712,6 +720,28 @@ struct Live {
         log_picture(false);
     }
 
+    // A picture of a moment the port holds still (host_ext.h Still). It replaces the one on the screen and leaves alone
+    // what the next blended picture is made from.
+    void render_still(const std::vector<std::uint32_t>& words, const std::vector<std::uint32_t>& labels) {
+        const dream::fenv::HostScope host_fp;
+        auto& extra = dream::ExtraPass::get();
+        const bool tagged = dream::pvr::draw_tags().enabled;
+        std::swap(dream::pvr::draw_tags(), extra.tags);
+        redraw_tags.resolve(labels);
+        std::swap(dream::pvr::draw_tags(), extra.tags);
+        redraw_decoder.reset();
+        redraw_decoder.feed_stream(words.data(), words.size(), tagged ? &redraw_tags : nullptr);
+        dream::render::add_background(redraw_decoder.frame(), pvr_.reg_block(), memory_.vram(),
+                                      dream::mem::DcMemory::kVramSize);
+        for (auto* e : dream::host::extensions()) e->on_frame(redraw_decoder.frame());
+        renderer.textures().begin_frame();
+        await_render = false;
+        if (!offscreen.render(renderer, redraw_decoder.frame(), geometry) && !reported_error) {
+            reported_error = true;
+            std::fprintf(stderr, "render: %s\n", offscreen.error().c_str());
+        }
+    }
+
     // Of everything a blended picture is drawn from: tells whether a change kept them all the same.
     static std::uint64_t checksum(const dream::render::Frame& f) {
         std::uint64_t h = 14695981039346656037ull;
@@ -845,8 +875,27 @@ struct Live {
         }
         std::fclose(f);
     }
+    // DREAM_PICTURE_HASH=FILE: a checksum of every picture at full size, a line each, to compare two renderers.
+    void hash_picture(bool blended) {
+        static std::FILE* f = [] {
+            const char* p = std::getenv("DREAM_PICTURE_HASH");
+            return p && *p ? std::fopen(p, "w") : nullptr;
+        }();
+        auto& pic = blended ? interp_off : offscreen;
+        const std::uint32_t* px = f ? pic.pixels() : nullptr;
+        if (!px)
+            return;
+        static std::vector<std::uint32_t> copy;  // reading the card's memory word by word is very slow
+        copy.assign(px, px + static_cast<std::size_t>(pic.width()) * pic.height());
+        std::uint64_t h = 0xCBF29CE484222325ull;
+        for (const std::uint32_t p : copy)
+            h = (h ^ p) * 0x100000001B3ull;
+        std::fprintf(f, "%llu %c %016llx\n", static_cast<unsigned long long>(guest_frame), blended ? 'B' : 'R',
+                     static_cast<unsigned long long>(h));
+    }
     void log_picture(bool blended) {
         keep_picture(blended);
+        hash_picture(blended);
         std::FILE* f = picture_log();
         if (!f)
             return;
@@ -928,7 +977,8 @@ struct Live {
         input_polled = true;
         window.ramp_override = dream::host::pad_feel().trigger_ramp;
         window.round_stick_percent = dream::host::pad_feel().round_stick;
-        window.virtual_pad(guest_frame);
+        window.virtual_pad(guest_frame + stills);
+        window.set_extra(dream::host::still().button, dream::host::still().key);
         return window_open = window.poll();
     }
 
@@ -1002,6 +1052,8 @@ struct Live {
                 vkCmdSetScissor(icmd, 0, 1, &isc);
                 presenter.draw_view(icmd, interp_off.sampled_view(), interp_off.width(),
                                     interp_off.height(), window.extent());
+                if (corner_w)
+                    draw_corner(icmd);
                 vkCmdEndRenderPass(icmd);
                 if (!window.end_frame(iimage))
                     window.recreate_swapchain();
@@ -1094,6 +1146,21 @@ struct Live {
             overlay_presenter.upload(cmd, overlay_px, overlay_w, overlay_h);
             overlay_dirty = false;
         }
+        corner_w = 0;
+        if (dream::host::stats().on && !overlay_open() && !menu.is_open() && !dream::host::still().active) {
+            const VkExtent2D ext = window.extent();
+            for (auto* e : overlays) {
+                bool changed = false;
+                unsigned w = 0, h = 0;
+                const std::uint32_t* px = e->corner_image(ext.width, ext.height, w, h, changed);
+                if (!px)
+                    continue;
+                if (changed)
+                    corner_presenter.upload(cmd, px, w, h);
+                corner_w = w, corner_h = h;
+                break;
+            }
+        }
         VkClearValue clears[2]{};
         clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
         clears[1].depthStencil = {0.0f, 0};
@@ -1122,6 +1189,10 @@ struct Live {
         }
         else
             presenter.draw(cmd, window.extent());
+        if (corner_w) {
+            draw_corner(cmd);
+            vkCmdSetViewport(cmd, 0, 1, &viewport);
+        }
         if (overlay_px)
             overlay_presenter.draw(cmd, window.extent());
         vkCmdEndRenderPass(cmd);
@@ -1135,12 +1206,14 @@ struct Live {
         }
         dream::InputTrace::get().presented(show_between ? 'B' : from_renderer ? 'P' : 'V');
         ++presented;
-        if (window.pressed(dream::render::vk::Control::ToggleFps)) {
+        note_stats(show_between, guest_cycles);
+        if (window.pressed(dream::render::vk::Control::ToggleFps) &&
+            std::none_of(overlays.begin(), overlays.end(), [](auto* e) { return e->next_stats(); })) {
             show_fps = !show_fps;
             fps_mark = {};  // start the next average fresh rather than from whenever it last ran
         }
         if (window.pressed(dream::render::vk::Control::Screenshot))
-            screenshot();
+            save_picture("Screenshot");
         if (window.pressed(dream::render::vk::Control::Capture))
             capture();
         if (screenshot_at.count(presented))
@@ -1373,6 +1446,67 @@ struct Live {
         fps_guest_at_mark = guest_s;
     }
 
+    // The figures of host_ext.h Stats, once a second while they are wanted (dreamcomp).
+    void note_stats(bool between, std::uint64_t guest_cycles) {
+        auto& out = dream::host::stats();
+        auto& trace = dream::InputTrace::get();
+        auto& gpu = dream::render::vk::measure();
+        trace.live = gpu.live = out.on;
+        auto& w = stats_from;
+        const auto now = last_present;
+        // Held still, or a menu over it: start afresh, so that the wait is not taken for a slow picture.
+        if (!out.on || overlay_open() || menu.is_open() || dream::host::still().active) {
+            w.at = w.last_new = {};
+            return;
+        }
+        const bool fresh = between || (from_renderer ? w.rendered != rendered : w.address != shown.address);
+        if (fresh) {
+            ++w.pictures;
+            if (w.last_new.time_since_epoch().count())
+                w.longest = std::max(w.longest, std::chrono::duration<double, std::milli>(now - w.last_new).count());
+            w.last_new = now;
+        }
+        if (!between)
+            w.rendered = rendered, w.address = shown.address;
+        const double s = std::chrono::duration<double>(now - w.at).count();
+        if (w.at.time_since_epoch().count() && s < 1.0)
+            return;
+        const ProcessCpu cpu = process_cpu();
+        if (w.at.time_since_epoch().count()) {
+            double work = 0.0;
+            for (std::size_t i = std::min(w.frames, sync.emu_ms.size()); i < sync.emu_ms.size(); ++i) work += sync.emu_ms[i];
+            out.fps = static_cast<float>(w.pictures / s);
+            out.speed = static_cast<float>(static_cast<double>(guest_cycles - w.guest) / 200e6 / s);
+            out.longest_ms = static_cast<float>(w.longest);
+            if (trace.live_n)
+                out.response_ms = static_cast<float>(trace.live_ms / trace.live_n);
+            else if (!trace.steps && !pacing.input_age_ms.empty())  // a port that does not say when its steps begin
+                out.response_ms = pacing.input_age_ms.back();
+            else
+                out.response_ms = 0.0f;
+            out.cpu = static_cast<float>((cpu.seconds - w.cpu) / s / std::max(1u, std::thread::hardware_concurrency()));
+            out.main_thread = static_cast<float>(std::min(1.0, work / 1000.0 / s));
+            out.gpu = gpu.live_gpu_ms > 0.0 ? static_cast<float>(std::min(1.0, gpu.live_gpu_ms / 1000.0 / s)) : -1.0f;
+            out.width = offscreen.width(), out.height = offscreen.height();
+            out.card = window.context().caps().device_name;
+            ++out.seq;
+            static const bool log = std::getenv("DREAM_STATS_LOG") != nullptr;
+            if (log)
+                std::printf("stats %llu: fps %.2f speed %.3f longest %.1f response %.1f cpu %.3f main %.3f gpu %.3f\n",
+                            static_cast<unsigned long long>(guest_frame), out.fps, out.speed, out.longest_ms, out.response_ms,
+                            out.cpu, out.main_thread, out.gpu);
+        }
+        const auto last_new = w.last_new;
+        w = {now, last_new, guest_cycles, w.rendered, w.address, sync.emu_ms.size(), 0, 0.0, cpu.seconds};
+        trace.live_ms = gpu.live_gpu_ms = 0.0;
+        trace.live_n = 0;
+    }
+    void draw_corner(VkCommandBuffer cmd) {
+        const VkViewport v{0.0f, 0.0f, static_cast<float>(corner_w), static_cast<float>(corner_h), 0.0f, 1.0f};
+        vkCmdSetViewport(cmd, 0, 1, &v);
+        corner_presenter.draw(cmd, {corner_w, corner_h});
+    }
+
     // Drawn into the frame the presenter is about to upload, so its size follows --scale and it
     // stays the same size relative to the picture however the window is resized.
     void draw_counter(std::uint32_t* px, std::uint32_t w, std::uint32_t h) {
@@ -1385,6 +1519,35 @@ struct Live {
         const int margin = static_cast<int>(4 * style.scale);
         dream::render::draw_text(px, w, w, h, margin, margin, line, style);
     }
+
+    // F12, or a port's own button (dreamcomp; host_ext.h Screenshots).
+    void save_picture(const char* kind) {
+        auto& shots = dream::host::screenshots();
+        if (!shots.name)
+            return screenshot();
+        const std::uint32_t* src = from_renderer ? offscreen.pixels() : pixels.data();
+        if (!src) {
+            std::fprintf(stderr, "could not read the picture back\n");
+            return;
+        }
+        const std::uint32_t w = shown.width, h = shown.height;
+        std::vector<std::uint32_t> copy(src, src + static_cast<std::size_t>(w) * h);
+        const auto file = shots.name(kind);
+        if (shots.taken)
+            shots.taken(kind);
+        std::erase_if(saving, [](auto& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+        saving.push_back(std::async(std::launch::async, [=, px = std::move(copy), kind = std::string(kind),
+                                                         smooth = dream::render::vk::present_options().smooth_edges]() mutable {
+            for (auto& p : px) p |= 0xFF000000u;
+            if (smooth)
+                px = dream::render::smooth_edges(px.data(), w, h);
+            const bool ok = !file.empty() && dream::render::png::write_file(file, px.data(), w, h);
+            std::printf("picture %s: %ux%u\n", ok ? "saved" : "NOT saved", w, h);
+            if (dream::host::screenshots().done)
+                dream::host::screenshots().done(kind.c_str(), file, ok);
+        }));
+    }
+    std::vector<std::future<void>> saving;  // the last ones are waited for at the end
 
     void screenshot() {
         char name[64];
@@ -1558,6 +1721,16 @@ struct Live {
     std::chrono::steady_clock::time_point last_present{};
     dream::render::vk::Presenter presenter;
     dream::render::vk::Presenter overlay_presenter;  // dreamcomp: the in-game menu layer
+    dream::render::vk::Presenter corner_presenter;  // Extension::corner_image
+    std::uint32_t corner_w = 0, corner_h = 0;       // 0: not shown
+    struct StatsFrom {                              // since the last set of figures
+        std::chrono::steady_clock::time_point at{}, last_new{};
+        std::uint64_t guest = 0, rendered = 0;
+        std::uint32_t address = 0;
+        std::size_t frames = 0;
+        unsigned pictures = 0;
+        double longest = 0.0, cpu = 0.0;
+    } stats_from;
     std::uint32_t overlay_w = 0, overlay_h = 0;
     bool overlay_dirty = true;
     dream::render::DisplayList decoder;
@@ -1578,6 +1751,8 @@ struct Live {
     // looks (frames actually presented per second of wall clock) and whether it is keeping up
     // (guest time elapsed per second of wall clock, where 1.00x is the console's own pace).
     bool show_fps = false;
+    std::uint64_t stills = 0;    // pictures shown while the console stood still (host_ext.h Still)
+    bool was_still = false;      // the pacing starts afresh
     bool input_polled = false, window_open = true;  // poll_input() (dreamcomp)
     DisplaySync sync;                                // --sync-display (dreamcomp)
     // The binding screen (F1, or a pad's select button). The guest is stopped while it is up, so
@@ -3133,6 +3308,7 @@ int main(int argc, char** argv) {
             };
             auto& hc = dream::host::host_controls();
             hc.quit = [lp] { lp->window.request_close(); };
+            dream::host::screenshots().take = [lp](const char* kind) { lp->save_picture(kind); };
             hc.open_bindings = [lp] {
                 if (!lp->menu.is_open())
                     lp->open_menu();
@@ -3144,6 +3320,7 @@ int main(int argc, char** argv) {
                 const VkExtent2D e = lp->window.extent();
                 return e.height ? static_cast<float>(e.width) / static_cast<float>(e.height) : 0.0f;
             };
+            hc.refresh_rate = [lp] { return lp->window.refresh_rate(); };
             hc.set_render_aspect = [lp](float a) { lp->want_render_aspect = a; };
             hc.set_inbetween = [lp](bool on) { lp->want_inbetween = on ? 1 : 0; };
             hc.set_render_scale = [lp](unsigned sc) { lp->want_scale = std::clamp(sc, 1u, 8u); };
@@ -3221,6 +3398,11 @@ int main(int argc, char** argv) {
                                    : due + std::chrono::microseconds(25000));
             const auto vblank_at = std::chrono::steady_clock::now();
             auto& sync = live->sync;
+            if (std::exchange(live->was_still, false)) {
+                due = {};
+                sync.target = {};
+                live->pacing.input_read = {};
+            }
             if (auto& ms = dream::render::vk::measure(); ms.from && frame >= ms.from) {
                 const std::uint64_t cycles = thread_cpu_cycles();
                 if (!ms.on) {
@@ -3422,6 +3604,55 @@ int main(int argc, char** argv) {
                 return;
             }
             host_frame(sys.spg.frames(), sys.ctx.cycles);
+        };
+        auto& still = dream::host::still();
+        still.pressed = [&live] { return live->window.take_extra(); };
+        still.begin = [&live] {
+            live->blender.wait();
+            live->blend_due = live->interp_ready = false;
+            live->window.rumble(0, 0.0f, 0);
+            live->window.take_extra();
+            dream::host::still().active = true;
+        };
+        still.show = [&, next = std::chrono::steady_clock::time_point{}, last = std::chrono::steady_clock::time_point{}](
+                         const std::vector<std::uint32_t>& words, const std::vector<std::uint32_t>& labels,
+                         dream::host::Still::Input& in) mutable {
+            using clock = std::chrono::steady_clock;
+            live->render_still(words, labels);
+            ++live->stills;
+            if (!live->present(sys.spg.frames(), sys.ctx.cycles))
+                throw StopRun{"the window was closed"};
+            if (!unthrottled) {
+                const auto now = clock::now();
+                next = next + std::chrono::microseconds(16667) < now ? now : next + std::chrono::microseconds(16667);
+                precise_sleep_until(next);
+            }
+            if (!live->poll_input())
+                throw StopRun{"the window was closed"};
+            using dream::render::PadControl;
+            const auto& w = live->window;
+            const auto v = [&w](PadControl c) { return w.pad_value(c); };
+            in = {};
+            w.right_stick(in.turn, in.tilt);
+            in.turn = std::clamp(in.turn + v(PadControl::StickRight) - v(PadControl::StickLeft), -1.0f, 1.0f);
+            in.tilt = std::clamp(in.tilt + v(PadControl::StickDown) - v(PadControl::StickUp), -1.0f, 1.0f);
+            in.nearer = v(PadControl::RightTrigger) - v(PadControl::LeftTrigger);
+            in.shoot = w.pad_pressed(PadControl::A);
+            in.guides = w.pad_pressed(PadControl::Y);
+            in.leave = live->window.take_extra() || w.pad_pressed(PadControl::B);
+            const auto now = clock::now();
+            in.seconds = unthrottled ? 1.0f / 60.0f
+                                     : std::clamp(std::chrono::duration<float>(now - last).count(), 0.001f, 0.05f);
+            last = now;
+            for (auto* e : live->overlays)
+                if (e->overlay_open())
+                    return false;
+            return !live->menu.is_open();
+        };
+        still.end = [&live] {
+            dream::host::still().active = false;
+            live->window.mute_until_released();
+            live->was_still = true;
         };
         dream::host::step_pads().begin = [&, take_controls, note_pads](dream::host::StepPads::Now& now) {
             const std::uint32_t line = sys.spg.scanline(), in = sys.spg.spg_vblank_int & 0x3FFu,

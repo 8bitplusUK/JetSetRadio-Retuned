@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "dream/render/input.h"
@@ -106,6 +107,12 @@ public:
     void poll_pads();
     // Controls whose key or button went down since the last call, one bit each, whether still down or not (dreamcomp).
     std::uint32_t take_taps(unsigned player) noexcept;
+    // One more button for the port (dreamcomp, host_ext.h Still): SDL's names of a pad button and a key, empty for none.
+    // One that a control of the game is bound to does nothing. take_extra(): it went down since the last call.
+    void set_extra(const std::string& pad_button, const std::string& key);
+    bool take_extra() noexcept { return std::exchange(extra_pressed_, false); }
+    // The game does not see the first player's buttons and triggers that are down now until they have been let go.
+    void mute_until_released() noexcept;
     // Borderless fullscreen on the window's display (dreamcomp). Alt+Enter toggles it in poll().
     void set_fullscreen(bool on) noexcept;
     bool fullscreen() const noexcept { return fullscreen_; }
@@ -291,6 +298,10 @@ private:
     float ramp_[kMaxPlayers][kPadControlCount]{};
     std::uint64_t last_poll_ns_ = 0;
     std::uint32_t taps_[kMaxPlayers]{};
+    int extra_button_ = -1, extra_key_ = 0;  // set_extra()
+    std::string extra_names_;
+    bool extra_pressed_ = false;
+    std::uint32_t muted_ = 0;  // of the first player's controls
     struct VirtualMove {
         std::uint64_t at;
         std::string what;

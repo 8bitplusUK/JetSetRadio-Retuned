@@ -8,6 +8,8 @@
 
 #include "dream/render/display_list.h"
 #include "dreamcomp/hud.h"
+#include "dreamcomp/settings.h"
+#include "dreamcomp/slow_watch.h"
 #include "dreamcomp/sharp2d.h"
 
 using namespace dreamcomp;
@@ -377,6 +379,47 @@ int main(int argc, char** argv) {
         CHECK(stats.corrected == 1);
     }
 
+    {  // a photo mode's picture: the flat pieces in front go, the scene, a backdrop and the game's own models stay
+        PortInfo::HudRule rule;
+        rule.polygons = true;
+        rule.overlay_z = 1.0f;
+        dream::render::Frame f;
+        f.draws.resize(2);
+        f.draws[1].projected = 1;
+        sprite(f, 10, 10, 60, 30, 1.05f, 1);     // HUD
+        sprite(f, 0, 0, 640, 480, 0.0001f, 2);   // backdrop
+        sprite(f, 100, 100, 140, 140, 1.2f, 3);  // a model that faces the camera
+        f.lists[4].back().draw = 1;
+        sprite(f, 10, 40, 60, 60, 2.0f, 4, 4);   // HUD drawn as a polygon
+        sprite(f, 200, 200, 300, 300, 1.5f, 5, 4);  // part of the scene, near: not flat
+        f.vertices[f.lists[4].back().first].z = 1.6f;
+        CHECK(hud::remove(f, rule) == 2);
+        CHECK(f.lists[4].size() == 3 && f.lists[4][0].tcw == 2 && f.lists[4][1].tcw == 3 && f.lists[4][2].tcw == 5);
+    }
+    {  // slow_watch.h: said once, after 15 s below 93 %
+        const auto run = [](dreamcomp::SlowWatch& w, double& t, double speed, double seconds) {
+            for (const double end = t + seconds; t < end;)
+                if (t += 1 / (59.94 * speed); w.vblank(t)) return true;
+            return false;
+        };
+        double t = 100;
+        dreamcomp::SlowWatch full, slow, bursts, paused;
+        CHECK(!run(full, t, 1.0, 120) && !run(full, t, 0.95, 120));
+        CHECK(!run(slow, t, 0.82, 14) && run(slow, t, 0.82, 3) && !run(slow, t, 0.82, 60));
+        for (int i = 0; i < 6; ++i) CHECK(!run(bursts, t, 0.57, 6) && !run(bursts, t, 1.0, 12));
+        for (int i = 0; i < 6; ++i) { CHECK(!run(paused, t, 1.0, 4)); t += 10; }
+    }
+    {  // settings.h: what `smooth60` means
+        struct S {
+            std::string v;
+            std::string get(const std::string&, const std::string& d) const { return v.empty() ? d : v; }
+            bool get_bool(const std::string&, bool d) const { return v.empty() ? d : v == "true"; }
+        };
+        using dreamcomp::frame_rate;
+        CHECK(frame_rate(S{""}, true) == "redraw" && frame_rate(S{"true"}, true) == "redraw" && frame_rate(S{"redraw"}, true) == "redraw");
+        CHECK(frame_rate(S{"false"}, true) == "false" && frame_rate(S{"blend"}, true) == "true");
+        CHECK(frame_rate(S{""}, false) == "false" && frame_rate(S{"true"}, false) == "true" && frame_rate(S{"redraw"}, false) == "true");
+    }
     if (g_fail)
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);
     else

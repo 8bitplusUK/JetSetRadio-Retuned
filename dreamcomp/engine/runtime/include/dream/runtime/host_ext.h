@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -83,6 +84,15 @@ public:
         changed = false;
         return nullptr;
     }
+    // A small image of its own in the window's top left corner (dreamcomp; premultiplied RGBA, `w` x `h` window pixels),
+    // for figures that change while the game runs: only this much is sent to the GPU. Null: none now.
+    virtual const std::uint32_t* corner_image(unsigned view_w, unsigned view_h, unsigned& w, unsigned& h, bool& changed) {
+        (void)view_w, (void)view_h, (void)w, (void)h;
+        changed = false;
+        return nullptr;
+    }
+    // F10. False: not mine, the engine shows its own counter.
+    virtual bool next_stats() { return false; }
     virtual void draw_overlay(std::uint32_t* rgba, unsigned w, unsigned h, unsigned view_w,
                               unsigned view_h) {
         (void)rgba, (void)w, (void)h, (void)view_w, (void)view_h;
@@ -103,6 +113,7 @@ struct HostControls {
     // render target (the widened view of an anamorphic title; 4/3 or less is the original). The
     // target is rebuilt at the next vblank.
     std::function<float()> window_aspect;
+    std::function<float()> refresh_rate;  // of the screen the window is on, 0 when not known (dreamcomp)
     std::function<void(float)> set_render_aspect;
     // A new resolution multiple (1-8) for the render target, rebuilt at the next vblank like
     // set_render_aspect (dreamcomp: Resolution changes without a restart).
@@ -160,6 +171,66 @@ struct StepPads {
 };
 inline StepPads& step_pads() {
     static StepPads s;
+    return s;
+}
+
+// A moment of the game held still while the port draws it again and again (dreamcomp), e.g. a photo mode. A port's hook
+// calls begin() at a point where its game can wait, then show() for each picture, then end(). Meanwhile no time passes
+// for the console: no interrupts, no sound, no logic. Only with a window; otherwise the functions are empty.
+struct Still {
+    struct Input {
+        float turn = 0.0f, tilt = 0.0f;  // both sticks together, -1..1, right and down positive
+        float nearer = 0.0f;             // the right trigger less the left one, -1..1
+        float seconds = 0.0f;            // since the last picture
+        bool shoot = false, leave = false, guides = false;  // A, B or the extra button, Y went down
+    };
+    // The extra button that starts it (engine Window::set_extra); pressed(): it went down since the last call.
+    std::string button = "leftshoulder", key = "P";
+    std::function<bool()> pressed;
+    std::function<void()> begin;
+    // Draws and presents one picture (its labels belong to ExtraPass::tags) and reads the pads. False: leave now, because
+    // a menu was opened.
+    std::function<bool(const std::vector<std::uint32_t>& words, const std::vector<std::uint32_t>& labels, Input& in)> show;
+    std::function<void()> end;
+    bool active = false;  // between begin() and end()
+    bool guides = true;   // the port's: whether the overlay explains the controls
+};
+inline Still& still() {
+    static Still s;
+    return s;
+}
+
+// How the game runs, over the last second (dreamcomp). Measured only while `on`. Game thread.
+struct Stats {
+    bool on = false;
+    unsigned seq = 0;           // counts up with every new set
+    float fps = 0.0f;           // new pictures shown per second; one shown twice counts once
+    float speed = 0.0f;         // console time per real time, 1 = full speed
+    float longest_ms = 0.0f;    // between two new pictures
+    float response_ms = 0.0f;   // from reading the pads to handing the picture made with them to the screen
+    float cpu = 0.0f;           // this program, of all processors, 0..1
+    float main_thread = 0.0f;   // the thread the game runs on, 0..1: at 1 the PC cannot keep up
+    float gpu = -1.0f;          // the graphics card's time for this program, 0..1; below 0 not known
+    unsigned width = 0, height = 0;  // the picture as it is drawn
+    std::string card;
+};
+inline Stats& stats() {
+    static Stats s;
+    return s;
+}
+
+// The player's screenshots (dreamcomp): F12, and take() for the port. With `name` they are PNG files where it says, at the
+// resolution the game is drawn at and with the edge smoothing of the screen; without, numbered PPM files in the working
+// folder, as --screenshot-at always writes.
+struct Screenshots {
+    std::function<std::filesystem::path(const char* kind)> name;  // set by an extension; the folder exists
+    std::function<void(const char* kind)> taken;                  // at once
+    // Written, or not. On a thread of its own.
+    std::function<void(const char* kind, const std::filesystem::path& file, bool ok)> done;
+    std::function<void(const char* kind)> take;  // set by the launcher: the game's picture on the screen now
+};
+inline Screenshots& screenshots() {
+    static Screenshots s;
     return s;
 }
 

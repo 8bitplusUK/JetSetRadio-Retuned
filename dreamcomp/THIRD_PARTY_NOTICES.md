@@ -12,6 +12,7 @@
 | libchdr | `engine/third_party/libchdr` (submodule) | BSD-3-Clause | rtissera |
 | toml++ | `engine/third_party/tomlplusplus` | MIT | Mark Gillard |
 | doctest | `engine/third_party/doctest` | MIT | engine tests only |
+| stb_image 2.34 | `engine/third_party/stb/stb_image.h` | MIT or public domain (dual; text at the end of the file) | Sean Barrett and contributors; commit 1da9ade1e66195252114f5da497f244704a6c58d; reads JPEG, BMP and GIF for the picture import where there is no Windows reader (Linux) |
 | SDL3 | fetched to `.deps/`, not committed | zlib | libsdl.org; shipped as SDL3.dll in Windows packages |
 | RmlUi 6.3 | fetched at configure time (`cmake/DreamcompFrontend.cmake`), not committed | MIT | Michael R. P. Ragazzon and contributors; the launcher UI, statically linked, incl. its SDL3 platform/renderer backends |
 | FreeType 2.14.3 | fetched at configure time, not committed | FTL or GPL-2.0 (dual) | The FreeType Project; used under GPL-2.0 (or FTL); statically linked into the launcher |

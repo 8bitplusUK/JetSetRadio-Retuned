@@ -21,6 +21,9 @@ namespace dream::render::vk {
 struct Measure {
     std::uint64_t from = 0;  // 0: off
     bool on = false;         // reached `from`
+    // For the figures on the screen (host_ext.h Stats): the GPU's time of everything drawn, summed up.
+    bool live = false;
+    double live_gpu_ms = 0.0;
     std::map<std::string, std::vector<float>> samples;
 
     void add(const char* what, double v) {
@@ -83,7 +86,8 @@ public:
         n_ = 0;
     }
     void begin(const Context& ctx, VkCommandBuffer cmd, const char* total) {
-        if (!measure().from)
+        running_ = measure().from || measure().live;
+        if (!running_)
             return;
         if (!pool_ && !failed_) {
             ctx_ = &ctx;
@@ -110,7 +114,7 @@ public:
     }
     // Everything recorded since the last mark belongs to `what`.
     void mark(VkCommandBuffer cmd, const char* what) {
-        if (!pool_ || n_ >= kMost)
+        if (!running_ || !pool_ || n_ >= kMost)
             return;
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool_, n_);
         what_[n_++] = what;
@@ -124,12 +128,13 @@ private:
             for (std::uint32_t i = 1; i < n_; ++i)
                 measure().add(what_[i], static_cast<double>(t[i] - t[i - 1]) * period_ms_);
             measure().add(total_, static_cast<double>(t[n_ - 1] - t[0]) * period_ms_);
+            measure().live_gpu_ms += static_cast<double>(t[n_ - 1] - t[0]) * period_ms_;
         }
         n_ = 0;
     }
     const Context* ctx_ = nullptr;
     VkQueryPool pool_ = VK_NULL_HANDLE;
-    bool failed_ = false;
+    bool failed_ = false, running_ = false;
     double period_ms_ = 0.0;
     std::uint32_t n_ = 0;
     const char* what_[kMost]{};

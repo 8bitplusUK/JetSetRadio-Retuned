@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -35,8 +36,10 @@
 #include "dreamcomp/list_page.h"
 #include "dreamcomp/port.h"
 #include "dreamcomp/hud.h"
+#include "dreamcomp/screenshots.h"
 #include "dreamcomp/sharp2d.h"
 #include "dreamcomp/settings.h"
+#include "dreamcomp/slow_watch.h"
 #include "dreamcomp/update.h"
 
 #include "dreamcomp/frontend.h"
@@ -56,6 +59,10 @@
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace dreamcomp {
@@ -65,6 +72,7 @@ namespace {
 const PortInfo* g_port = nullptr;
 std::atomic<std::uint32_t> g_repaints_on{0};  // PortInfo::repaints, one bit each
 Settings g_settings;
+std::vector<std::filesystem::path> g_cards;
 // Function-local: the port's generated initialiser may run before this file's globals.
 std::string& port_version_ref() {
     static std::string v;
@@ -86,6 +94,12 @@ std::filesystem::path exe_dir(const std::string& argv0) {
     const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
     if (n > 0 && n < MAX_PATH)
         return std::filesystem::path(buf).parent_path();
+#elif defined(__linux__)
+    // Started from a desktop entry or a symlink, argv[0] need not be the real file.
+    std::error_code lec;
+    const auto self = std::filesystem::read_symlink("/proc/self/exe", lec);
+    if (!lec && !self.empty())
+        return self.parent_path();
 #endif
     std::error_code ec;
     auto p = std::filesystem::absolute(argv0, ec);
@@ -284,6 +298,31 @@ public:
                 }
             }
         }
+#else
+        // Started from the desktop (menu entry, file manager, Restart): no terminal shows the
+        // output, so it goes to last-session.log in the settings folder, as on Windows. Started
+        // from a terminal, or with its output already redirected somewhere: unchanged.
+        if (bare && !isatty(1) && !isatty(2)) {
+            struct stat st {};
+            const bool redirected_to_file = fstat(1, &st) == 0 && S_ISREG(st.st_mode);
+            if (!redirected_to_file) {
+                const auto dir = default_config_dir(id);
+                std::error_code ec;
+                std::filesystem::create_directories(dir, ec);
+                const auto log = dir / "last-session.log";
+                const int fd = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+                if (fd >= 0) {
+                    std::fflush(stdout);
+                    std::fflush(stderr);
+                    dup2(fd, 1);
+                    dup2(fd, 2);
+                    close(fd);
+                    std::setvbuf(stdout, nullptr, _IONBF, 0);
+                    std::setvbuf(stderr, nullptr, _IONBF, 0);
+                    std::printf("dreamcomp: this session's log (%s)\n", log.string().c_str());
+                }
+            }
+        }
 #endif
         // Launcher flags are dreamcomp's alone: take them out before the engine parses.
         const bool want_launcher = has_flag(args, "--launcher");
@@ -367,7 +406,7 @@ public:
             const std::string key = kv.substr(0, eq);
             if (eq != std::string::npos &&
                 (key == "texture_pack" || key == "dump_textures" || key == "aspect" ||
-                 key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" || key == "aa" ||
+                 key == "fullscreen" || key == "scale" || key == "rumble" || key == "mods" || key == "volume" || key == "clip" || key == "aa" || key == "stats" ||
                  key == "fps" || key == "smooth60" || key == "frame_timing" || key == "latency" || key == "gpu" || key == "language" ||
                  key == "online" || key == "online_dns"))  // online: decides --bba below
                 g_settings.set(key, kv.substr(eq + 1));
@@ -403,7 +442,7 @@ public:
         // on; the vertex lists only blending needs come with --inbetween.
         if (g_port->draw_tags)
             dream::pvr::draw_tags().enable(/*with_points=*/false);
-        if (g_port->draw_tags && smooth60_on(g_settings)) {
+        if (g_port->draw_tags && smooth60_on(g_settings, g_port->redraw60)) {
             if (!has_flag(args, "--inbetween"))
                 args.push_back("--inbetween");
         } else if (!has_flag(args, "--interpolate") && !has_flag(args, "--interpolate-auto")) {
@@ -433,10 +472,12 @@ public:
         }
         // Latency (docs/PACING.md): "low" presents through DXGI on Windows (about 13 ms less where
         // every frame is finished in time); "standard" (default) through the Vulkan swapchain.
+#ifdef _WIN32
         if (g_settings.get("latency", "standard") == "low" && !has_flag(args, "--present-path")) {
             args.push_back("--present-path");
             args.push_back("dxgi");
         }
+#endif
 
         // For the in-game menu (wants_overlay()).
         config_path_ = flag_value(args, "--config");
@@ -496,6 +537,10 @@ public:
                 }
             }
         }
+        g_cards.clear();
+        for (const char* flag : {"--vmu", "--vmu2"})
+            if (const std::string file = flag_value(args, flag); !file.empty())
+                g_cards.emplace_back(file);
         // Online (the setting above, or --bba on the command line): the in-game menu stays closed.
         online_ = has_flag(args, "--bba") && !has_flag(args, "--bba-offline");
         if (online_)
@@ -545,7 +590,8 @@ public:
         ctx.port = g_port;
         ctx.config = flag_value(args, "--config");
         ctx.exe_dir = exe_dir(args[0]);
-        ctx.card = has_flag(args, "--vmu") ? std::filesystem::path(flag_value(args, "--vmu")) : card_file();
+        ctx.card = has_flag(args, "--vmu") ? std::filesystem::path(flag_value(args, "--vmu"))
+                                             : std::filesystem::path(card_file());
         ctx.screenshot = shot;
         ctx.tab = tab;
         ctx.version = version_line();
@@ -680,6 +726,9 @@ public:
             overlay_->on_vblank(vblanks_);
 #endif
         ++vblanks_;
+#ifdef DREAMCOMP_WITH_FRONTEND
+        watch_speed();
+#endif
         follow_window();
         keep_4x3_ = widescreen() && g_port->widescreen_anamorphic && g_port->keep_4x3 &&
                     g_port->keep_4x3(sys);
@@ -687,16 +736,90 @@ public:
         if (g_port && g_port->widescreen)
             g_port->widescreen(sys, widescreen() && !keep_4x3_ ? target_aspect() : 4.0f / 3.0f);
         update_repaints();
+        update_stats();
         if (g_port && g_port->pad_feel) {
             const std::string dead = g_settings.get("stick_deadzone", g_port->stick_deadzone);
             auto& feel = dream::host::pad_feel();
             feel.trigger_ramp = g_settings.get_bool("trigger_ramp", false) ? 1 : 0;
             feel.round_stick = dead == "original" ? -1 : std::clamp(std::atoi(dead.c_str()), 0, 50);
         }
+        if (g_port && g_port->photo_mode) {
+            auto& still = dream::host::still();
+            still.button = g_settings.get("photo_button", "leftshoulder");
+            still.key = still.button == "off" ? "" : "P";
+        }
         if (g_port && g_port->on_vblank)
             g_port->on_vblank(sys, g_settings);
     }
 
+#ifdef DREAMCOMP_WITH_FRONTEND
+    // The setting `stats`: "off", "fps" or "full" (docs/FRONTEND.md "Stats").
+    void update_stats() {
+        const std::string want = g_settings.get("stats", "off");
+        auto& s = dream::host::stats();
+        s.on = overlay_ && (want == "fps" || want == "full");
+        if (!s.on) {
+            if (overlay_ && std::exchange(stats_key_, {}) != std::string{})
+                overlay_->set_stats({});
+            return;
+        }
+        const std::string key = want + std::to_string(s.seq);
+        if (s.seq == 0 || key == stats_key_)
+            return;
+        stats_key_ = key;
+        const auto text = [](const char* form, double v) {
+            char b[64];
+            std::snprintf(b, sizeof b, form, v);
+            return std::string(b);
+        };
+        frontend::Overlay::StatsText t;
+        t.figures.push_back(text("%.0f FPS", s.fps));
+        if (want == "full") {
+            t.figures.push_back(text("Speed %.0f %%", s.speed * 100.0));
+            t.figures.push_back(text("Slowest frame %.0f ms", s.longest_ms));
+            if (s.response_ms > 0.0f)
+                t.figures.push_back(text("Response %.0f ms", s.response_ms));
+            t.figures.push_back(text("CPU %.0f %%", s.cpu * 100.0));
+            t.figures.push_back(text("Game thread %.0f %%", s.main_thread * 100.0));
+            if (s.gpu >= 0.0f)
+                t.figures.push_back(text("GPU %.0f %%", s.gpu * 100.0));
+            const auto add = [&t](const std::string& what) { t.settings += (t.settings.empty() ? "" : "  \xC2\xB7  ") + what; };
+            if (g_port && g_port->draw_tags) {
+                const std::string rate = frame_rate(g_settings, g_port->redraw60);
+                add(rate == "false" ? "Original 30" : rate == "redraw" ? "Redraw 60" : "Smooth 60");
+            }
+            add(std::to_string(s.width) + "\xC3\x97" + std::to_string(s.height));
+            if (g_port && g_port->fixed_aspects)
+                add(g_settings.get("aspect", "16:9"));
+            add(g_settings.get("aa", "off") == "edges" ? "Smooth edges" : "No anti-aliasing");
+            if (!s.card.empty())
+                add(s.card);
+        }
+        overlay_->set_stats(std::move(t));
+    }
+    std::string stats_key_;
+
+    // The added pictures of `smooth60` can be too much for a slower processor: say so once, and what helps.
+    void watch_speed() {
+        static const char* slow = std::getenv("DREAMCOMP_TEST_SLOW");  // milliseconds more per vblank
+        if (slow)
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(slow)));
+        if (!overlay_ || !g_port->draw_tags || overlay_->is_open() || dream::host::still().active ||
+            !smooth60_on(g_settings, g_port->redraw60))
+            return slow_watch_.reset();
+        using namespace std::chrono;
+        if (!slow_watch_.vblank(duration<double>(steady_clock::now().time_since_epoch()).count()))
+            return;
+        // A slow screen (32 Hz over a remote session) holds the game back too, and there Original 30 would not help.
+        const auto& hz = dream::host::host_controls().refresh_rate;
+        const float rate = hz ? hz() : 0.0f;
+        std::printf("dreamcomp: the game runs too slowly at vblank %llu (screen %.0f Hz)\n",
+                    static_cast<unsigned long long>(vblanks_), rate);
+        if (rate == 0.0f || rate > 55.0f)
+            overlay_->toast("Game running slowly? Menu > Display > Frame rate > Original 30", false, 10000);
+    }
+    SlowWatch slow_watch_;
+#endif
     // PortInfo::repaints: which are on, for the thread that decodes textures.
     static void update_repaints() {
         if (!g_port || g_port->repaints.empty())
@@ -717,6 +840,8 @@ public:
         // Before the HUD correction, which moves pieces off whole console pixels.
         if (sharp_2d_)
             sharpened_ += sharpen_2d(frame);
+        if (dream::host::still().active && g_port)
+            hud::remove(frame, g_port->hud);
         if (keep_4x3_) {
             hud::fit_4x3(frame, target_aspect(), black_sides_);
             return;
@@ -922,8 +1047,9 @@ public:
                                               .count();
                     return widescreen() && now - pillar_ms_.load(std::memory_order_relaxed) < 150;
                 };
-                oc.picture_aspect = [] { return target_aspect(); };
             }
+            oc.picture_aspect = [] { return target_aspect(); };
+            set_screenshots();
             overlay_ = std::make_unique<frontend::Overlay>(oc);
             g_overlay = overlay_.get();
         }
@@ -958,11 +1084,60 @@ public:
         return nullptr;
     }
 
+    const std::uint32_t* corner_image(unsigned, unsigned vh, unsigned& w, unsigned& h, bool& changed) override {
+        changed = false;
+        return overlay_ ? overlay_->stats_image(vh, w, h, changed) : nullptr;
+    }
+    bool next_stats() override {
+        if (!overlay_)
+            return false;
+        const std::string now = g_settings.get("stats", "off");
+        g_settings.set("stats", now == "fps" ? "full" : now == "full" ? "off" : "fps");
+        return true;
+    }
+
     void draw_overlay(std::uint32_t* rgba, unsigned w, unsigned h, unsigned vw,
                       unsigned vh) override {
         if (overlay_)
             overlay_->draw(rgba, w, h, vw, vh);
     }
+#endif
+
+#ifdef DREAMCOMP_WITH_FRONTEND
+    // F12 and photos (host_ext.h Screenshots): into the player's folder, or the usual one when that cannot be used.
+    void set_screenshots() {
+        auto& shots = dream::host::screenshots();
+        shots.name = [this](const char* kind) {
+            const auto usual = screenshots::default_folder(g_port && g_port->title ? g_port->title : "",
+                                                           g_settings.file().parent_path());
+            auto folder = std::filesystem::u8path(g_settings.get("screenshot_folder"));
+            bool other = false;
+            if (folder.empty() || !screenshots::usable(folder)) {
+                other = !folder.empty();
+                folder = usual;
+                if (!screenshots::usable(folder))
+                    return std::filesystem::path{};
+            }
+            shots_elsewhere_ = other;
+            const std::time_t t = std::time(nullptr);
+            return screenshots::new_file(folder, kind, *std::localtime(&t));
+        };
+        shots.taken = [this](const char*) {
+            if (overlay_)
+                overlay_->flash();
+        };
+        shots.done = [this](const char* kind, const std::filesystem::path&, bool ok) {
+            const std::string what = kind;
+            std::lock_guard<std::mutex> lock(shots_mutex_);  // a thread of its own
+            if (overlay_)
+                overlay_->toast(!ok                ? what + " could not be saved: choose another folder on the Mods page"
+                                : shots_elsewhere_ ? what + " saved in your Pictures folder: the chosen one cannot be used"
+                                                   : what + " saved",
+                                !ok || shots_elsewhere_);
+        };
+    }
+    std::atomic<bool> shots_elsewhere_{false};
+    std::mutex shots_mutex_;
 #endif
 
     // After Apply in the in-game menu: what can change without a restart does so now (fit, HUD,
@@ -990,7 +1165,7 @@ public:
         if (hc.set_render_scale)
             hc.set_render_scale(static_cast<unsigned>(std::clamp(g_settings.get_int("scale", 2), 1, 8)));
         if (g_port->draw_tags && hc.set_inbetween)
-            hc.set_inbetween(smooth60_on(g_settings));
+            hc.set_inbetween(smooth60_on(g_settings, g_port->redraw60));
         if (hc.set_fullscreen && hc.fullscreen &&
             hc.fullscreen() != g_settings.get_bool("fullscreen", false))
             hc.set_fullscreen(g_settings.get_bool("fullscreen", false));
@@ -1004,7 +1179,10 @@ public:
     void on_stop(dream::System& sys, const char* why) override {
 #ifdef DREAMCOMP_WITH_FRONTEND
         g_overlay = nullptr;
-        overlay_.reset();
+        {
+            std::lock_guard<std::mutex> lock(shots_mutex_);
+            overlay_.reset();
+        }
 #endif
         if (hud_corrected_)
             std::printf("dreamcomp: widescreen HUD: %llu primitives corrected\n",
@@ -1087,6 +1265,7 @@ bool port_icon(const unsigned char** png, std::size_t* size) {
     return true;
 }
 Settings& settings() { return g_settings; }
+const std::vector<std::filesystem::path>& card_files() { return g_cards; }
 
 RegisterPort::RegisterPort(const PortInfo& info) { g_port = &info; }
 

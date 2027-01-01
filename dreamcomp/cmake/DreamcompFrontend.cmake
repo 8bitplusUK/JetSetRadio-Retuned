@@ -131,7 +131,9 @@ add_library(dreamcomp_frontend STATIC
   ${DREAMCOMP_ROOT}/src/frontend/menu_pictures.cpp
   ${DREAMCOMP_ROOT}/src/card.cpp
   ${DREAMCOMP_ROOT}/src/picture.cpp
+  ${DREAMCOMP_ROOT}/src/screenshots.cpp
   ${DREAMCOMP_ROOT}/src/frontend/overlay.cpp
+  ${DREAMCOMP_ROOT}/src/frontend/photo_guides.cpp
   ${DREAMCOMP_ROOT}/src/frontend/relaunch.cpp
   ${DREAMCOMP_ROOT}/src/frontend/update_check.cpp
   ${DREAMCOMP_ROOT}/src/frontend/hud_editor.cpp

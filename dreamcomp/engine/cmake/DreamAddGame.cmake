@@ -51,9 +51,18 @@ function(dream_add_game id)
   set(_gen ${CMAKE_CURRENT_BINARY_DIR}/gen)
   file(MAKE_DIRECTORY ${_gen})
 
-  # One unit for the main binary, plus one per [[relocations]] entry: a region the program copies
+  # The main binary in parts, one source for every 64 KB of it (`--part-bytes`; they compile side by side), plus one per [[relocations]] entry: a region the program copies
   # somewhere else and runs from there, which has to be translated as it looks at its destination.
-  set(_units ${_gen}/${id}.cpp)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_bin})
+  file(SIZE ${_bin} _bytes)
+  math(EXPR _last "(${_bytes} + 65535) / 65536 - 1")
+  set(_units "")
+  foreach(i RANGE 0 ${_last})
+    if(i LESS 10)
+      set(i "0${i}")
+    endif()
+    list(APPEND _units ${_gen}/${id}_p${i}.cpp)
+  endforeach()
   set(_headers ${_gen}/${id}.h)
   string(REGEX MATCHALL "dest = 0x[0-9A-Fa-f]+" _dests "${_toml}")
   set(_seen "")
@@ -88,7 +97,7 @@ function(dream_add_game id)
   separate_arguments(DREAM_TRANSLATE_EXTRA_FLAGS)
   add_custom_command(
     OUTPUT ${_units} ${_headers}
-    COMMAND dream-translate game --config ${_toml_path} --out-dir ${_gen} ${DREAM_TRANSLATE_EXTRA_FLAGS}
+    COMMAND dream-translate game --config ${_toml_path} --out-dir ${_gen} --part-bytes 65536 ${DREAM_TRANSLATE_EXTRA_FLAGS}
     DEPENDS dream-translate ${_toml_path} ${_symbols} ${_bin}
     COMMENT "Translating ${ARG_TITLE}"
     VERBATIM)

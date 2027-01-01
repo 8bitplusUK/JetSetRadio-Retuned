@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -457,12 +458,29 @@ int translate_view(const dream::translator::GameConfig& cfg, const dream::transl
     }
     const auto res = dream::translator::emit_unit(img, fns, opt);
     const auto base = out_dir / stem;
-    {
-        std::ofstream o(base.string() + ".cpp");
-        o << res.source;
-        std::ofstream h(base.string() + ".h");
-        h << res.header;
+    // A source that came out the same is left alone: with its old date it is not compiled again.
+    const auto write_changed = [](const std::string& path, const std::string& text) {
+        {
+            std::ifstream in(path);
+            std::ostringstream old;
+            old << in.rdbuf();
+            if (in && old.str() == text)
+                return;
+        }
+        std::ofstream(path) << text;
+    };
+    for (std::size_t i = 0; i < res.parts.size(); ++i) {
+        char part[16];
+        std::snprintf(part, sizeof part, "_p%02zu.cpp", i);
+        write_changed(base.string() + part, res.parts[i]);
     }
+    if (res.parts.empty()) {
+        write_changed(base.string() + ".cpp", res.source);
+    } else {
+        std::error_code none;
+        std::filesystem::remove(base.string() + ".cpp", none);  // from before the unit was split
+    }
+    write_changed(base.string() + ".h", res.header);
     write_functions_json(base.string() + ".functions.json", fns, r);
     {
         std::ofstream rep(base.string() + ".report.txt");
@@ -508,6 +526,8 @@ int cmd_game(int argc, char** argv) {
             opt.irq_checks = false;
         else if (!std::strcmp(argv[i], "--no-fp-clones"))
             opt.fp_entry_clones = false;
+        else if (!std::strcmp(argv[i], "--part-bytes") && i + 1 < argc)
+            opt.part_bytes = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 0));
         else
             return usage(2);
     }
@@ -562,6 +582,7 @@ int cmd_game(int argc, char** argv) {
         if (rel.no_fold)
             view_opt.fold_literals = false;
         view_opt.overlay = rel.overlay;
+        view_opt.part_bytes = 0;  // small: one source each
         rc |= translate_view(cfg, view, seeds_r, stem, out_dir, view_opt,
                              cfg.symbols ? &syms : nullptr);
     }

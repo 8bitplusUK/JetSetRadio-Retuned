@@ -18,6 +18,11 @@
 namespace dreamcomp::frontend {
 
 namespace {
+#ifdef _WIN32
+constexpr const char* kFormats = "PNG, JPEG, BMP, GIF, WebP or TIFF, any size. You can also drop a file onto this window.";
+#else
+constexpr const char* kFormats = "PNG, JPEG, BMP or GIF, any size. You can also drop a file onto this window.";
+#endif
 
 constexpr const char* kView = "mem-view.png";
 constexpr int kZoomMin = 50, kZoomMax = 400;
@@ -196,7 +201,7 @@ std::string MenuUi::page_pictures() {
             s += "<div class=\"pnote\">" + (pic_.card_error.empty() ? "Nothing has been saved here yet." : "The memory card cannot be used: " + esc(pic_.card_error) + ".") + "</div>";
     } else {
         s += row_button("r-pic-choose", "pic-choose", "Picture", have ? "Choose another" : "Choose a file",
-                        "PNG, JPEG, BMP, GIF, WebP or TIFF, any size. You can also drop a file onto this window.");
+                        kFormats);
         std::vector<Choice> sizes;
         for (std::size_t i = 0; i < in.sizes.size(); ++i)
             sizes.push_back({std::to_string(i), in.sizes[i].name});

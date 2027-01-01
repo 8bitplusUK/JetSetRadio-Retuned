@@ -17,6 +17,7 @@ namespace dream::render::vk {
 // operating system: the per-pixel transparency path needs fragment stores and atomics, which a
 // weak or old device may lack, and then the per-strip fallback is used instead.
 struct DeviceCapabilities {
+    bool depth_clamp = false;                  // depths outside 0 to 1 held there instead of cut off
     bool fragment_stores_and_atomics = false;  // per-pixel order-independent transparency
     bool fragment_shader_interlock = false;    // ordered per-pixel access without a sort pass
     bool independent_blend = false;

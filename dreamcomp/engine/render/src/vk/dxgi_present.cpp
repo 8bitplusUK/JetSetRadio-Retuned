@@ -97,6 +97,11 @@ struct DxgiPresenter::Impl {
     std::chrono::steady_clock::time_point last_present{};
     // Frames presented but not yet on screen at each present (frame statistics); [4] = errors.
     std::uint64_t pending_hist[5]{};
+    // The statistics' own count, and when it last moved. With another program's picture over the whole window
+    // (Lossless Scaling) it stops; waiting for it then would stop our presents for good (see present()).
+    UINT shown_count = 0;
+    std::chrono::steady_clock::time_point shown_moved{};
+    std::uint64_t uncounted = 0;  // presents made while it stood still
 
     void free_shared() {
         VkDevice dev = ctx->device();
@@ -242,6 +247,7 @@ DxgiPresenter::~DxgiPresenter() {
         line("AcquireSync", m.t_acquire);
         line("copy", m.t_copy);
         line("Present", m.t_present);
+        std::printf("; %llu presented while the screen's count stood still", static_cast<unsigned long long>(m.uncounted));
         std::printf("; pending at present 0:%llu 1:%llu 2:%llu 3+:%llu unknown:%llu\n",
                     static_cast<unsigned long long>(m.pending_hist[0]), static_cast<unsigned long long>(m.pending_hist[1]),
                     static_cast<unsigned long long>(m.pending_hist[2]), static_cast<unsigned long long>(m.pending_hist[3]),
@@ -407,12 +413,25 @@ bool DxgiPresenter::present(std::uint32_t i, Mode mode) {
     };
     // Queued: how many presents are still waiting for the screen?
     int pending = -1;
+    bool stalled = false;
     {
         DXGI_FRAME_STATISTICS fs{};
         UINT last = 0;
         if (SUCCEEDED(m.swapchain->GetFrameStatistics(&fs)) &&
             SUCCEEDED(m.swapchain->GetLastPresentCount(&last)))
             pending = static_cast<int>(last - fs.PresentCount);
+        const auto now = clock::now();
+        if (pending <= 0 || fs.PresentCount != m.shown_count || m.shown_moved.time_since_epoch().count() == 0) {
+            m.shown_count = fs.PresentCount;
+            m.shown_moved = now;
+        }
+        // Presents wait, yet none has been shown for a tenth of a second: the count says nothing now. Present
+        // without queueing (a newer picture replaces the one before) until it moves again.
+        stalled = mode == Mode::Queued && now - m.shown_moved > std::chrono::milliseconds(100);
+        if (stalled) {  // what was held back until now says nothing about late frames: no deeper queue for it
+            m.depth = m.min_depth;
+            m.recent_skips.clear();
+        }
         ++m.pending_hist[pending < 0 ? 4 : std::min(pending, 3)];
     }
     // Frame statistics count one more than are really waiting on this path (a present is still
@@ -427,7 +446,7 @@ bool DxgiPresenter::present(std::uint32_t i, Mode mode) {
         m.shallow_since = now_c;
         m.retry_at = now_c + m.backoff;
     }
-    const bool skip = mode == Mode::Queued && pending >= m.depth + 1;
+    const bool skip = mode == Mode::Queued && !stalled && pending >= m.depth + 1;
     if (skip) {
         m.recent_skips.push_back(now_c);
         while (!m.recent_skips.empty() && now_c - m.recent_skips.front() > std::chrono::seconds(30))
@@ -473,7 +492,8 @@ bool DxgiPresenter::present(std::uint32_t i, Mode mode) {
     // Flip model, sync interval 0 without ALLOW_TEARING: shown at the next vblank, and a newer
     // present before then replaces it, so nothing ever queues behind a slow frame. Sync interval 1
     // queues (and blocks the caller once the latency limit is reached).
-    const UINT interval = mode == Mode::Queued ? 1u : 0u;
+    const UINT interval = mode == Mode::Queued && !stalled ? 1u : 0u;
+    m.uncounted += stalled;
     const UINT flags = (mode == Mode::Tearing && m.tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     const HRESULT hr = m.swapchain->Present(interval, flags);
     m.t_present.add(ms(t2, clock::now()));

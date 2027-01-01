@@ -547,6 +547,17 @@ bool Window::poll() {
         if (event_filter && ev.type != SDL_EVENT_QUIT &&
             ev.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED && event_filter(&ev))
             continue;
+        if (!game_input_blocked_ && !capturing_) {
+            const bool key = ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && !kbm_ && extra_key_ &&
+                             ev.key.scancode == extra_key_;
+            const bool button = ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ev.gbutton.button == extra_button_;
+            bool bound = false;
+            for (unsigned i = 0; i < kPadControlCount; ++i)
+                for (unsigned slot = 0; slot < kBindingSlots; ++slot)
+                    bound |= (key && key_[slot][i].source == BindSource::Key && key_[slot][i].code == extra_key_) ||
+                             (button && gpad_[slot][i].source == BindSource::Button && gpad_[slot][i].code == extra_button_);
+            extra_pressed_ |= (key || button) && !bound;
+        }
         // A press shorter than the time between two steps of the game is remembered for the next one.
         if (!game_input_blocked_ && !capturing_ &&
             ((ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && !kbm_) || ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)) {
@@ -697,6 +708,24 @@ bool Window::poll() {
     return running_;
 }
 
+void Window::set_extra(const std::string& pad_button, const std::string& key) {
+    if (const std::string names = pad_button + "/" + key; names == extra_names_)
+        return;
+    else
+        extra_names_ = names;
+    extra_button_ = pad_button.empty() ? -1 : static_cast<int>(SDL_GetGamepadButtonFromString(pad_button.c_str()));
+    extra_key_ = key.empty() ? 0 : static_cast<int>(SDL_GetScancodeFromName(key.c_str()));
+}
+
+void Window::mute_until_released() noexcept {
+    for (unsigned i = 0; i < kPadControlCount; ++i)
+        if (const auto c = static_cast<PadControl>(i);
+            pad_held_[0][i] && c != PadControl::StickUp && c != PadControl::StickDown && c != PadControl::StickLeft &&
+            c != PadControl::StickRight)
+            muted_ |= 1u << i;
+    take_taps(0);
+}
+
 std::uint32_t Window::take_taps(unsigned player) noexcept {
     return player < kMaxPlayers ? std::exchange(taps_[player], 0u) : 0u;
 }
@@ -781,6 +810,12 @@ void Window::poll_pads() {
                 value = 1.0f;
         }
 
+        if (p == 0 && (muted_ >> i & 1u)) {
+            if (value > 0.0f)
+                value = 0.0f;
+            else
+                muted_ &= ~(1u << i);
+        }
         const bool was = pad_held_[p][i];
         pad_held_[p][i] = value > 0.0f;
         pad_pressed_[p][i] = pad_held_[p][i] && !was;

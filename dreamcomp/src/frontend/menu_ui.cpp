@@ -15,7 +15,15 @@
 #include "RmlUi_Platform_SDL.h"
 #include "dream/render/vk/window.h"
 #include "dreamcomp/port.h"
+#include "dreamcomp/screenshots.h"
 #include "dreamcomp/settings.h"
+
+// The updater the player runs by hand when the menu cannot start it (install folder).
+#ifdef _WIN32
+#define DREAMCOMP_UPDATER_NAME "update.cmd"
+#else
+#define DREAMCOMP_UPDATER_NAME "update.sh"
+#endif
 
 namespace dreamcomp::frontend {
 
@@ -766,30 +774,16 @@ std::string MenuUi::rows_rumble() {
 
 namespace {
 std::vector<Choice> smooth60_choices(bool redraw) {
-    std::vector<Choice> c{{"false", "Original 30"}, {"true", "Smooth 60"}};
     if (redraw)
-        c.push_back({"redraw", "Redraw 60"});
-    return c;
+        return {{"false", "Original 30"}, {"redraw", "Redraw 60"}};
+    return {{"false", "Original 30"}, {"true", "Smooth 60"}};
 }
-std::string smooth60_now(bool redraw, const Draft& d) {
-    if (d.get("smooth60", "false") == "redraw")
-        return redraw ? "redraw" : "true";
-    return d.get_bool("smooth60", false) ? "true" : "false";
-}
-// With three choices the text for all would not fit the box: only the chosen one's then.
-std::string smooth60_help(bool redraw, const std::string& now) {
-    const std::string original = "<b>Original 30</b> shows the game's own 30 pictures a second, as on the "
-                                 "Dreamcast.";
-    const std::string smooth = "<b>Smooth 60</b> adds a picture between every two, so "
-                               "movement looks smoother. The game itself runs exactly as before. Controls "
-                               "respond a fraction later, and a small flaw may flash up now and then.";
-    if (!redraw)
-        return original + "<br/><br/>" + smooth;
-    if (now == "redraw")
-        return "<b>Redraw 60</b> (experimental) is Smooth 60 with fewer flaws: in the levels the game draws "
-               "the added pictures itself. City Explore, menus and loading screens work as in Smooth 60. "
-               "Needs a fast processor.";
-    return now == "true" ? smooth : original;
+std::string smooth60_help(bool redraw) {
+    return std::string("<b>Original 30</b> shows the game's own 30 pictures a second, as on the Dreamcast.<br/><br/>") +
+           (redraw ? "<b>Redraw 60</b> adds a picture between every two, so movement looks smoother. The game itself runs "
+                     "as before. Needs a fast processor: if the game slows down, choose Original 30."
+                   : "<b>Smooth 60</b> adds a picture between every two, so movement looks smoother. The game itself runs "
+                     "exactly as before. Controls respond a fraction later, and a small flaw may flash up now and then.");
 }
 }  // namespace
 
@@ -797,8 +791,7 @@ std::string MenuUi::rows_timing() {
     std::string s;
     if (cfg_.port && cfg_.port->draw_tags)  // a 30 fps game: in-between pictures, or not
         s += row_radio("smooth60", "Frame rate", smooth60_choices(cfg_.port->redraw60),
-                       smooth60_now(cfg_.port->redraw60, draft_),
-                       smooth60_help(cfg_.port->redraw60, smooth60_now(cfg_.port->redraw60, draft_)), true);
+                       frame_rate(draft_, cfg_.port->redraw60), smooth60_help(cfg_.port->redraw60), true);
     else
         s += row_radio("fps", "Frame rate", {{"auto", "Auto"}, {"120", "120"}, {"60", "60"}},
                    draft_.get("fps", "auto"),
@@ -1163,9 +1156,9 @@ std::string MenuUi::tab_graphics() {
                             "to fill the window, whatever its shape, without stretching anything."
                           : "This port shows the original 4:3 picture only.",
                        true, {true, ws});
-    s += row_radio("fullscreen", "Window mode", {{"false", "Windowed"}, {"true", "Fullscreen"}},
+    s += row_radio("fullscreen", "Window mode", {{"false", "Windowed"}, {"true", "Windowed Fullscreen"}},
                    draft_.get_bool("fullscreen", false) ? "true" : "false",
-                   "Borderless fullscreen on the window's display. Alt+Enter switches at any time.",
+                   "Windowed Fullscreen is a borderless window over the whole screen. Alt+Enter switches at any time.",
                    true);
     if (const auto cards = gpu_choices(draft_.get("gpu", "auto")); cards.size() > 2)  // more than one to choose from
         s += row_radio("gpu", "Render GPU", cards, draft_.get("gpu", "auto"),
@@ -1173,6 +1166,12 @@ std::string MenuUi::tab_graphics() {
                        "screen is connected to.<br/><br/><b>Automatic</b> leaves the choice to the game. Press "
                        "<b>Restart</b> after changing this.",
                        false);
+    s += row_radio("stats", "Stats", {{"off", "Off"}, {"fps", "FPS"}, {"full", "Full"}}, draft_.get("stats", "off"),
+                   "Figures at the top of the picture. <b>FPS</b> is the number of new pictures a second.<br/><br/><b>Full</b> "
+                   "adds the game's speed, the longest wait for a picture, the time from reading the controls to their picture, the load, "
+                   "and your settings. A <b>game thread</b> near 100 % means the processor cannot keep "
+                   "up.<br/><br/>F10 switches it while you play. It is never in photos or screenshots.",
+                   true);
 #ifdef _WIN32
     s += row_radio("latency", "Latency", {{"standard", "Standard"}, {"low", "Low"}},
                    draft_.get("latency", "standard") == "low" ? "low" : "standard",
@@ -1224,11 +1223,18 @@ std::string MenuUi::tab_online() {
         "Connects the game's Broadband Adapter to the internet, for Network Battle on the "
         "Dreamcast Live servers.<br/><br/>While it is on, the in-game menu stays closed for the "
         "whole session (pausing would stop the match for everyone): quit by closing the window or "
-        "with Alt+F4.<br/><br/>Takes effect when the game next starts.<br/><br/>Can't log on? "
+        "with Alt+F4.<br/><br/>Takes effect when the game next starts."
+#ifdef _WIN32
+        "<br/><br/>Can't log on? "
         "Windows Firewall (or an antivirus firewall) may be blocking the game, mostly on its "
         "first online session: allow the game's .exe when Windows asks (the prompt can be "
         "behind the game window: Alt+Tab), or under Windows Security, Firewall & network "
-        "protection, Allow an app through firewall. Then log on again.",
+        "protection, Allow an app through firewall. Then log on again."
+#else
+        "<br/><br/>Can't log on? A firewall (ufw, firewalld) may be blocking the game's "
+        "outgoing connections: allow them, then log on again."
+#endif
+        ,
         false);
     const std::string dns = draft_.get("online_dns", "dns.flyca.st");
     std::vector<Choice> servers = {{"dns.flyca.st", "Dreamcast Live"}};
@@ -1253,6 +1259,70 @@ std::vector<Choice> language_choices(const PortInfo* port) {
 }
 }  // namespace
 
+std::string MenuUi::glyph_html(dream::render::BindSource source, const std::string& code) {
+    dream::render::Binding b;
+    b.source = source;
+    b.code = code;
+    const std::string g = binding_glyph(b);
+    return g.empty() ? "<span class=\"key\">" + esc(code) + "</span>" : "<span class=\"bglyph\">" + g + "</span>";
+}
+
+std::string MenuUi::control_html(dream::render::PadControl c) const {
+    const auto& device = has_pad() ? bindings_.gamepad : bindings_.keyboard;
+    for (unsigned slot = 0; slot < dream::render::kBindingSlots; ++slot)
+        if (const auto& b = device.slot(c, slot); b.bound()) {
+            const std::string g = binding_glyph(b);
+            return g.empty() ? "<span class=\"key\">" + esc(b.code) + "</span>" : "<span class=\"bglyph\">" + g + "</span>";
+        }
+    return {};
+}
+
+namespace {
+const std::vector<Choice>& photo_buttons() {
+    static const std::vector<Choice> c{{"leftshoulder", "LB"}, {"rightshoulder", "RB"}, {"leftstick", "Left stick press"},
+                                       {"rightstick", "Right stick press"}, {"off", "Off"}};
+    return c;
+}
+}  // namespace
+
+std::filesystem::path MenuUi::shots_folder() const {
+    const std::string f = draft_.get("screenshot_folder");
+    return f.empty() ? screenshots::default_folder(title(), config_dir_) : std::filesystem::u8path(f);
+}
+
+void MenuUi::folder_picked(const std::string& path) {
+    const auto folder = std::filesystem::u8path(path);
+    if (screenshots::usable(folder)) {
+        draft_.set("screenshot_folder", folder == screenshots::default_folder(title(), config_dir_) ? "" : path);
+        // At once, as with a file that was picked: nobody expects to confirm a folder twice.
+        cfg_.settings->set("screenshot_folder", draft_.get("screenshot_folder"));
+        cfg_.settings->save();
+    } else {
+        modal_open_ = true;
+        modal_ = {"Cannot use this folder", "No file can be written to " + path + ". Please choose another one.", ""};
+        want_focus_ = "modal-ok";
+    }
+    dirty_ = true;
+}
+
+std::string MenuUi::rows_photo() {
+    if (!cfg_.port || !cfg_.port->photo_mode)
+        return {};
+    std::string s = "<div class=\"psection\">Photos and screenshots</div>";
+    s += row_radio("photo_button", "Photo Mode button", photo_buttons(), draft_.get("photo_button", "leftshoulder"),
+                   "Press it while skating: the game stands still and the camera goes round your character. On the "
+                   "keyboard it is <b>P</b>.<br/><br/>In City Explore the button takes a picture at once. A button "
+                   "that you use for the game itself does nothing here.",
+                   true);
+    const std::string where = "Photos and screenshots (F12) are saved as PNG files in<br/>" + esc(u8(shots_folder()));
+    s += row_button("r-shots-choose", "shots-choose", "Screenshot folder", "Choose", where);
+    s += row_button("r-shots-open", "shots-open", "Open the folder", "Open", where + "<br/><br/>It is made if it is missing.");
+    s += row_button("r-shots-default", "shots-default", "Default folder", "Use",
+                    "Goes back to<br/>" + esc(u8(screenshots::default_folder(title(), config_dir_))),
+                    !draft_.get("screenshot_folder").empty());
+    return s;
+}
+
 std::string MenuUi::tab_mods() {
     std::string s;
     if (cfg_.port && !(cfg_.port->extras.empty() && cfg_.port->languages.empty())) {
@@ -1263,6 +1333,7 @@ std::string MenuUi::tab_mods() {
                            "do not change.<br/><br/>Press <b>Restart</b> after changing this.", false);
         for (const auto& e : cfg_.port->extras)
             s += row_onoff(e.key, e.title, draft_.get_bool(e.key, e.on), e.help, true);
+        s += rows_photo();
         s += "<div class=\"psection\">Textures</div>";
     }
     const std::string pack = draft_.get("texture_pack");
@@ -1555,8 +1626,8 @@ std::string MenuUi::update_card() const {
     if (can_update && updater)
         s += "<div id=\"u-update\" class=\"cbtn primary focusable\" act=\"ask-update\">Update now</div>";
     else if (can_update)
-        s += "<div class=\"cbtn primary off\">Update now</div><div class=\"cnote\">Run update.cmd "
-             "in the game's install folder</div>";
+        s += "<div class=\"cbtn primary off\">Update now</div><div class=\"cnote\">Run " DREAMCOMP_UPDATER_NAME
+             " in the game's install folder</div>";
     else
         s += "<div class=\"cbtn primary off\">Update now</div>";
     if (st.state != State::NoService) {
@@ -1718,7 +1789,7 @@ void MenuUi::adjust(const std::string& key, int step) {
                                          draft_.get("frame_timing", "display"), step));
     } else if (key == "smooth60") {
         const bool redraw = cfg_.port && cfg_.port->redraw60;
-        draft_.set(key, cycle(smooth60_choices(redraw), smooth60_now(redraw, draft_), step));
+        draft_.set(key, cycle(smooth60_choices(redraw), frame_rate(draft_, redraw), step));
     } else if (key == "language") {
         const auto langs = language_choices(cfg_.port);
         if (!langs.empty())
@@ -1726,6 +1797,8 @@ void MenuUi::adjust(const std::string& key, int step) {
     } else if (key == "gpu") {
         const std::string now = draft_.get("gpu", "auto");
         draft_.set(key, cycle(gpu_choices(now), now, step));
+    } else if (key == "stats") {
+        draft_.set(key, cycle({{"off", ""}, {"fps", ""}, {"full", ""}}, draft_.get(key, "off"), step));
     } else if (key == "aa") {
         draft_.set("aa", cycle({{"off", ""}, {"edges", ""}}, draft_.get("aa", "off"), step));
     } else if (key == "latency") {
@@ -1733,6 +1806,8 @@ void MenuUi::adjust(const std::string& key, int step) {
     } else if (key == "hud_layout") {
         draft_.set("hud_layout",
                    cycle({{"edges", ""}, {"center", ""}}, draft_.get("hud_layout", "edges"), step));
+    } else if (key == "photo_button") {
+        draft_.set(key, cycle(photo_buttons(), draft_.get(key, "leftshoulder"), step));
     } else if (key == "trigger_pull") {
         draft_.set(key, cycle(pull_choices(), draft_.get(key, "original"), step));
     } else if (key == "stick_deadzone") {
@@ -1914,7 +1989,7 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
                 host_.exit_game();
         } else {
             modal_ = {"The updater did not start",
-                      "Close the game and run update.cmd in the game's install folder.", ""};
+                      "Close the game and run " DREAMCOMP_UPDATER_NAME " in the game's install folder.", ""};
             dirty_ = true;
         }
     } else if (kind == "ask-quit") {
@@ -1990,6 +2065,13 @@ void MenuUi::run_act(const std::string& act, Rml::Event* ev) {
         mod_action(kind, arg);
     } else if (kind == "open-textures") {
         open_folder(texture_pack_dir(draft_.get("texture_pack"), config_dir_));
+    } else if (kind == "shots-choose") {
+        if (host_.pick_folder)
+            host_.pick_folder(u8(shots_folder()));
+    } else if (kind == "shots-open") {
+        open_folder(shots_folder());
+    } else if (kind == "shots-default") {
+        folder_picked(u8(screenshots::default_folder(title(), config_dir_)));
     } else if (kind == "open-mods") {
         open_folder(config_dir_ / "mods");
     } else if (kind == "readme") {

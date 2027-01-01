@@ -14,6 +14,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <vector>
 
 namespace dream {
@@ -125,14 +126,14 @@ struct PortInfo {
     HudRule hud;
 
     // The port's hooks label what each object draws (engine pvr/draw_tags.h), and the game draws
-    // every second vblank: the setting `smooth60` (default off) puts a blended picture on the
+    // every second vblank: the setting `smooth60` (frame_rate() in settings.h) puts a blended picture on the
     // vblanks between (engine --inbetween); the menu offers it as Frame rate. docs/INTERPOLATION.md. Draws labelled `projected` went
     // through the widened projection, so the HUD rule leaves them alone (docs/HUD.md).
     bool draw_tags = false;
 
     // The port can also draw the scene between two pictures itself (engine ExtraPass, docs/INTERPOLATION.md): the menu
-    // then offers `smooth60 = redraw` as "Redraw 60". The port sets ExtraPass::wanted while that is the setting; all
-    // else is as with `true` (smooth60_on()).
+    // then offers Original 30 and "Redraw 60", which is the default. The port sets ExtraPass::wanted while
+    // frame_rate() is "redraw"; what it cannot draw between is blended.
     bool redraw60 = false;
 
     // The port's hooks turn the game's camera with the host pad's right stick
@@ -163,6 +164,10 @@ struct PortInfo {
         bool on = false;   // the default; the port reads the setting with the same one
     };
     std::vector<Extra> extras;
+
+    // The port has a photo mode (host_ext.h Still): the Mods page offers its button, the overlay shows its guides and
+    // the HUD is left out of its pictures.
+    bool photo_mode = false;
 
     // Languages the game itself has and picks by the console's own setting: the Mods page then offers
     // the setting `language` (the engine's --language names; default the first), from the next start.
@@ -197,6 +202,8 @@ struct PortInfo {
 
 const PortInfo* port();
 Settings& settings();
+// The memory card images this session runs with, socket 1 first. The engine writes them back after every block.
+const std::vector<std::filesystem::path>& card_files();
 
 struct RegisterPort {
     explicit RegisterPort(const PortInfo& info);

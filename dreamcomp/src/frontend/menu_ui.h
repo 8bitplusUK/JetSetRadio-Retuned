@@ -43,6 +43,7 @@ struct UiHost {
     std::function<void()> pick_picture;   // Pregame: the same for picture_picked
     std::function<void()> start;          // Pregame: Start Game
     std::function<void()> close_panel;    // InGame: the panel was closed (X, Esc, B, Select)
+    std::function<void(const std::string& start)> pick_folder;  // a folder dialog (result: folder_picked)
     std::function<void()> exit_game;      // quit the program
     std::function<void()> restart_game;   // InGame: quit and start again (empty: no button)
     std::function<void()> open_bindings;  // InGame: the engine's controller screen
@@ -96,9 +97,15 @@ public:
     void open_pictures();
     void picture_picked(const std::string& path);   // empty: cancelled
     void picture_dropped(const std::string& path);  // also opens the page
+    void folder_picked(const std::string& path);    // for screenshots
     void verify_now();
     bool playable() const;
     void set_pads(std::vector<std::string> names);
+    // For other pages of the overlay: a key or button as the font's symbol, or its name.
+    bool has_pad() const noexcept { return !pads_.empty(); }
+    static std::string glyph_html(dream::render::BindSource source, const std::string& code);
+    std::string control_html(dream::render::PadControl c) const;  // of the pad, or the keyboard without one
+    void load_bindings();
     void refresh_pads();
     Rml::Element* focused() const;
     std::string focus_id() const;
@@ -206,10 +213,11 @@ private:
     // per input. Bindings are edited in place and saved at once, as RecompFrontend does.
     std::string controls_cards();
     std::string rows_pad();     // triggers and left stick (PortInfo::pad_feel)
+    std::string rows_photo();   // photo mode and screenshots (PortInfo::photo_mode)
+    std::filesystem::path shots_folder() const;
     std::string rows_camera();  // the right stick (PortInfo::camera_stick)
     std::string controls_mappings();
     std::string controls_footer();
-    void load_bindings();
     void save_bindings();
     dream::render::DeviceBindings& editing();
     bool capture_event(const SDL_Event& ev);

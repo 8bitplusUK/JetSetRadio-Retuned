@@ -21,6 +21,9 @@ layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec4 in_base;  // ARGB unpacked to RGBA floats by the vertex format
 layout(location = 3) in vec4 in_offset;
 layout(location = 4) in float in_fog;  // table fog factor, worked out per vertex
+// dreamcomp: no pixel of the strip has a depth above this, interpolated (renderer.cpp "depth bound"): what the
+// graphics card may reject hidden pixels by before shading them.
+layout(location = 5) in float in_bound;
 
 layout(location = 0) out vec4 v_base;
 layout(location = 1) out vec4 v_offset;
@@ -33,5 +36,5 @@ void main() {
     v_offset = in_offset * inv_w;
     v_uv = vec3(in_uv * inv_w, inv_w);
     v_fog = in_fog;
-    gl_Position = vec4(in_pos.xy * push.scale + push.offset, 0.0, 1.0);
+    gl_Position = vec4(in_pos.xy * push.scale + push.offset, in_bound, 1.0);
 }

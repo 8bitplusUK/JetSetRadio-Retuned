@@ -59,6 +59,9 @@ struct EmitOptions {
     // for the default mode, chosen by its wrapper when the guest arrives in that mode (dreamcomp;
     // docs/emitter-design.md "Entry-mode clones"). Off: every such function keeps its runtime tests.
     bool fp_entry_clones = true;
+    // Above 0, the unit is written as several sources (EmitResult::parts), one for every so many bytes of
+    // the image, so that they compile side by side and a small change touches only its own (dreamcomp).
+    std::uint32_t part_bytes = 0;
 };
 
 // A run of bytes inside a function that discovery never decoded. Often a literal pool, sometimes
@@ -68,7 +71,8 @@ struct CoverageGap {
 };
 
 struct EmitResult {
-    std::string source;                 // one translation unit
+    std::string source;                 // one translation unit (empty when written in parts)
+    std::vector<std::string> parts;     // EmitOptions::part_bytes: the same, in parts
     std::string header;                 // declarations of the emitted functions
     std::vector<std::string> warnings;  // per-instruction notes (unlowered ops etc.)
     std::size_t instructions = 0;

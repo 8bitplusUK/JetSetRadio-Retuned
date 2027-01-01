@@ -11,10 +11,11 @@ layout(push_constant) uniform Push {
 } push;
 
 layout(location = 0) in vec3 in_pos;
+layout(location = 1) in float in_bound;  // as in geometry.vert
 
 layout(location = 0) out float v_inv_w;
 
 void main() {
     v_inv_w = in_pos.z;
-    gl_Position = vec4(in_pos.xy * push.scale + push.offset, 0.0, 1.0);
+    gl_Position = vec4(in_pos.xy * push.scale + push.offset, in_bound, 1.0);
 }

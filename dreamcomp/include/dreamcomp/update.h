@@ -3,7 +3,8 @@
 //
 // A port that names its GitHub repository (PortInfo::update_repo) gets one background request at
 // start to https://api.github.com/repos/<repo>/releases/latest -- the only network access
-// dreamcomp makes, switched off by the setting `check_updates = false` -- and the menu's Updates
+// dreamcomp makes (on Linux: the list of releases, of which the newest tag ending in "-linux" counts),
+// switched off by the setting `check_updates = false` -- and the menu's Updates
 // card and the start-up hint show a newer release. "Update now" starts the release folder's
 // update.ps1 (beside the game folder) in its own console and the game quits; the script
 // downloads the release's source, rebuilds it from the player's disc and starts the game again.

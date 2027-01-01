@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.3.0 (2027-01-01)
+
+Notes: [docs/releases/1.3.0.md](docs/releases/1.3.0.md), [Linux](docs/releases/1.3.0-linux.md).
+
+- Photo Mode: press LB (P on the keyboard) while skating. The game stands still and the camera goes round your character: either stick moves it, R and L go closer and farther, A takes the photo, Y hides the guides, LB or B goes back. The score, time and health are not in the picture.
+- Photos and screenshots (F12) are now PNG files in Pictures\Jet Set Radio Retuned. Mods > Screenshot folder chooses another place.
+- City Explore: LB takes a photo.
+- City Explore: Benten no longer stands still for a second, half empty, when you arrive.
+- Reverse skating (Y): press Y to turn round and skate backwards, and again to face forwards, while skating or grinding. A turn gives points, on rails too. The stick back and forward still does it too. Mods page, on by default.
+- A graffiti chosen from the memory card (your own or an imported picture) is still there after a restart, if you saved the game. Before, it had to be chosen again each time.
+- Redraw 60 is now the default frame rate, and Smooth 60 is no longer a choice of its own: Redraw 60 already uses it for the garage, menus, loading screens and City Explore. If you had chosen Smooth 60, you now get Redraw 60; a saved choice of Original 30 stays.
+- Stats (Display page, or F10 while playing): the frame rate, or also the game speed, slowest frame, response time, processor and graphics card load and your settings, in a line at the top. Off by default, and never in photos.
+- Redraw 60: arrows, spray cans, sparks, shots, police and the trails behind skaters now move at 60 too.
+- If the game runs too slowly for a while with Redraw 60, a message suggests Original 30.
+- The same pictures for less graphics card work.
+- Fixed with Latency set to Low: the picture froze when a program such as Lossless Scaling covered the game with its own.
+- Linux: `install.sh` builds the game on a Linux PC, `update.sh` updates it. Linux versions are releases of their own, named `...-linux`.
+- Installing and updating: the game's translated code is compiled in many small parts side by side, which takes far less time.
+- Graffiti import: photos marked as mirrored and turned at once came in the wrong way round.
+- Display > Window mode: "Fullscreen" is now called "Windowed Fullscreen", which is what it always was.
+- The garage's music player is always in colour; the "Colourful radio" option is gone.
+
 ## 1.2.1 (2026-12-30)
 
 Notes: [docs/releases/1.2.1.md](docs/releases/1.2.1.md).

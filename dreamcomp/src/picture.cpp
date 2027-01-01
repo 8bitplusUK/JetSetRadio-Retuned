@@ -14,6 +14,24 @@
 #include <windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#else
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
+#pragma GCC diagnostic ignored "-Wshadow"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_BMP
+#define STBI_ONLY_GIF
+#define STBI_NO_STDIO
+#include "../engine/third_party/stb/stb_image.h"
+#if defined(__clang__) || defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 #endif
 
 namespace dreamcomp {
@@ -108,7 +126,7 @@ bool wic_frame(IWICImagingFactory* f, IWICBitmapDecoder* dec, Picture& out, std:
                 constexpr int r0 = WICBitmapTransformRotate0, r90 = WICBitmapTransformRotate90,
                               r180 = WICBitmapTransformRotate180, r270 = WICBitmapTransformRotate270,
                               fh = WICBitmapTransformFlipHorizontal, fv = WICBitmapTransformFlipVertical;
-                constexpr int by[9] = {r0, r0, fh, r180, fv, r90 | fh, r90, r270 | fh, r270};
+                constexpr int by[9] = {r0, r0, fh, r180, fv, r270 | fh, r90, r90 | fh, r270};
                 if (v.uiVal <= 8)
                     turn = static_cast<WICBitmapTransformOptions>(by[v.uiVal]);
                 PropVariantClear(&v);
@@ -191,16 +209,94 @@ bool wic_load(const std::uint8_t* data, std::size_t size, Picture& out, std::str
         CoUninitialize();
     return ok;
 }
+#else
+// The Exif orientation (1 to 8) of a JPEG file: phones store the picture lying and say how to turn it. 1 if none.
+int jpeg_turn(const std::uint8_t* d, std::size_t n) {
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8)
+        return 1;
+    for (std::size_t at = 2; at + 4 <= n && d[at] == 0xFF && d[at + 1] != 0xDA;) {
+        const std::size_t len = std::size_t{d[at + 2]} << 8 | d[at + 3];
+        if (len < 2 || at + 2 + len > n)
+            return 1;
+        if (d[at + 1] == 0xE1 && len >= 16 && std::memcmp(d + at + 4, "Exif\0\0", 6) == 0) {
+            const std::uint8_t* t = d + at + 10;
+            const std::size_t m = len - 8;
+            const bool big = t[0] == 'M';
+            const auto u16 = [&](std::size_t o) -> std::size_t {
+                return o + 2 > m ? 0 : big ? std::size_t{t[o]} << 8 | t[o + 1] : std::size_t{t[o + 1]} << 8 | t[o];
+            };
+            const std::size_t ifd = big ? u16(4) << 16 | u16(6) : u16(6) << 16 | u16(4);
+            if (ifd >= m)
+                return 1;
+            for (std::size_t i = 0, count = u16(ifd); i < count && ifd + 14 + 12 * i <= m; ++i)
+                if (const std::size_t e = ifd + 2 + 12 * i; u16(e) == 274) {
+                    const std::size_t v = u16(e + 8);
+                    return v >= 1 && v <= 8 ? static_cast<int>(v) : 1;
+                }
+            return 1;
+        }
+        at += 2 + len;
+    }
+    return 1;
+}
+
+Picture turned(const Picture& p, int turn) {
+    if (turn <= 1)
+        return p;
+    const unsigned w = p.width, h = p.height;
+    Picture o{turn >= 5 ? h : w, turn >= 5 ? w : h, std::vector<std::uint32_t>(p.px.size())};
+    for (unsigned y = 0; y < o.height; ++y)
+        for (unsigned x = 0; x < o.width; ++x) {
+            unsigned sx = turn >= 5 ? y : x, sy = turn >= 5 ? x : y;
+            if (turn == 2 || turn == 3 || turn == 7 || turn == 8)
+                sx = w - 1 - sx;
+            if (turn == 3 || turn == 4 || turn == 6 || turn == 7)
+                sy = h - 1 - sy;
+            o.px[std::size_t{y} * o.width + x] = p.px[std::size_t{sy} * w + sx];
+        }
+    return o;
+}
+
+// Without Windows' reader: PNG by our own, JPEG, BMP and GIF (its first picture) by stb_image.
+bool plain_load(const std::uint8_t* data, std::size_t size, Picture& out, std::string* error) {
+    constexpr std::uint8_t kPng[4] = {0x89, 'P', 'N', 'G'};
+    if (size >= 4 && std::memcmp(data, kPng, 4) == 0) {
+        dream::render::png::Image img;
+        if (!dream::render::png::decode(data, size, img, error))
+            return false;
+        out = {img.width, img.height, std::move(img.pixels)};
+        return true;
+    }
+    int w = 0, h = 0, channels = 0;
+    const int n = static_cast<int>(size);  // load_picture() stops at 256 MB
+    if (!stbi_info_from_memory(data, n, &w, &h, &channels)) {
+        *error = "it is not a PNG, JPEG, BMP or GIF picture";
+        return false;
+    }
+    if (std::uint64_t{static_cast<unsigned>(w)} * static_cast<unsigned>(h) > (std::uint64_t{1} << 28)) {
+        *error = "it is too large";
+        return false;
+    }
+    stbi_uc* px = stbi_load_from_memory(data, n, &w, &h, &channels, 4);
+    if (!px) {
+        *error = "the file is damaged";
+        return false;
+    }
+    Picture p{static_cast<unsigned>(w), static_cast<unsigned>(h), {}};
+    p.px.resize(std::size_t{p.width} * p.height);
+    std::memcpy(p.px.data(), px, p.px.size() * 4);
+    stbi_image_free(px);
+    out = turned(p, jpeg_turn(data, size));
+    return true;
+}
 #endif
 
 bool decode(const std::uint8_t* data, std::size_t size, Picture& out, std::string* error, unsigned max_side) {
 #ifdef _WIN32
     return wic_load(data, size, out, error, max_side);
 #else
-    dream::render::png::Image img;
-    if (!dream::render::png::decode(data, size, img, error))
+    if (!plain_load(data, size, out, error))
         return false;
-    out = {img.width, img.height, std::move(img.pixels)};
     if (const unsigned m = std::max(out.width, out.height); m > max_side) {
         const float k = static_cast<float>(max_side) / static_cast<float>(m);
         const unsigned w = std::max(1u, static_cast<unsigned>(out.width * k)),

@@ -4,8 +4,16 @@
 // graffiti", read out of files the game wrote and checked by the game reading these.
 #include "graffiti.h"
 
+#include "dream/runtime/memory.h"
+#include "dreamcomp/port.h"
+#include "dreamcomp/settings.h"
+
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <sstream>
+#include <utility>
 
 using dreamcomp::CardImage;
 using dreamcomp::Picture;
@@ -204,4 +212,156 @@ const PictureImport& graffiti_import() {
         return i;
     }();
     return p;
+}
+
+namespace {
+constexpr std::uint32_t kFile = 0x8C800000u;     // the file the game has just read, from its first length on
+constexpr std::uint32_t kSaved = 0x8CFC0000u;    // the scrambled save
+constexpr std::uint32_t kSaveSize = 0x3F0u;      // with the eight random bytes it was scrambled with
+constexpr std::uint32_t kNumbers = 0x8C10FED4u + 0x3E5u;  // the save's three numbers: small, large, extra large
+constexpr std::uint32_t kPixels[3] = {0x8CFB0000u, 0x8CFA0000u, 0x8CF80000u};    // ARGB1555
+constexpr std::uint32_t kFromCard[3] = {0x8C2C74D6u, 0x8C2C74D5u, 0x8C2C74D4u};  // 1: that picture is from the card
+constexpr std::uint32_t kMask[3] = {4, 2, 1};
+constexpr const char* kSetting = "card_graffiti";  // "SAVE=small,large,extra large;...", newest first
+constexpr std::size_t kSaves = 16;
+
+std::uint32_t fnv(std::uint32_t h, std::uint8_t b) { return (h ^ b) * 16777619u; }
+std::uint32_t print_of(const std::vector<std::uint8_t>& d) {
+    std::uint32_t h = 2166136261u;
+    for (std::uint8_t b : d) h = fnv(h, b);
+    return h ? h : 1;
+}
+std::string print_of_save(dream::Memory& m, std::uint32_t at) {
+    std::uint32_t a = 2166136261u, b = 0x9E3779B9u;
+    for (std::uint32_t i = 0; i < kSaveSize; ++i) a = fnv(a, m.read8(at + i)), b = fnv(b, m.read8(at + i));
+    char s[24];
+    std::snprintf(s, sizeof s, "%08x%08x", a, b);
+    return s;
+}
+
+// Every graffiti file of a size on the cards in use, until `use` returns true.
+template <class F>
+bool each_file(unsigned size, F use) {
+    for (const auto& path : dreamcomp::card_files()) {
+        CardImage card;
+        std::string error;
+        if (!card.open(path, &error))
+            continue;
+        for (const auto& f : card.files())
+            if (f.name == kKinds[size].own || imported(f.name, kKinds[size]))
+                if (const auto d = card.read(f.name); d.size() > kBody && use(f.name, d))
+                    return true;
+    }
+    return false;
+}
+
+std::vector<std::uint16_t> pixels(const std::vector<std::uint8_t>& file, unsigned size) {
+    std::vector<std::uint16_t> out;
+    std::string name;
+    Picture p;
+    if (read(file, kKinds[size], name, p))
+        for (std::uint32_t v : p.px)
+            out.push_back(static_cast<std::uint16_t>((v >> 24 ? 0x8000u : 0u) | (v >> 3 & 31) << 10 | (v >> 11 & 31) << 5 | (v >> 19 & 31)));
+    return out;
+}
+}  // namespace
+
+void CardGraffiti::chosen(dream::Memory& m, std::uint32_t mask) {
+    for (unsigned k = 0; k < 3; ++k) {
+        if (!(mask & kMask[k]))
+            continue;
+        now_[k] = wanted_[k] = 0;
+        const bool found = each_file(k, [&](const std::string& name, const std::vector<std::uint8_t>& d) {
+            // Up to the end of the JPEG: what follows is left over in both.
+            std::size_t end = kBody;
+            for (int i = 0; i < 5; ++i) end += 4 + get32(d, end);
+            if (end > d.size())
+                return false;
+            for (std::size_t i = kBody; i < end; ++i)
+                if (m.read8(kFile + static_cast<std::uint32_t>(i - kBody)) != d[i])
+                    return false;
+            now_[k] = print_of(d);
+            std::printf("graffiti: %s chosen\n", name.c_str());
+            if (std::getenv("JSR_GRAFFITI_LOG")) {  // our picture against the one the game made
+                const auto px = pixels(d, k);
+                std::size_t other = 0, shape = 0;
+                int most = 0;
+                for (std::size_t i = 0; i < px.size(); ++i) {
+                    const unsigned a = px[i], b = m.read16(kPixels[k] + static_cast<std::uint32_t>(2 * i));
+                    other += a != b, shape += (a ^ b) >> 15;
+                    for (int s = 0; s < 15; s += 5) most = std::max(most, std::abs(static_cast<int>(a >> s & 31) - static_cast<int>(b >> s & 31)));
+                }
+                std::printf("graffiti: %zu of %zu pixels differ from the game's, by %d of 31 at most, %zu in the shape\n", other, px.size(), most, shape);
+            }
+            return true;
+        });
+        if (!found)
+            std::printf("graffiti: the chosen one (size %u) is no file we know: not remembered\n", k);
+    }
+}
+
+void CardGraffiti::saving(dream::Memory& m) {
+    std::string mine;
+    bool any = false;
+    if (std::getenv("JSR_GRAFFITI_LOG"))
+        for (unsigned k = 0; k < 3; ++k)
+            std::printf("graffiti: saving, size %u: number %u, from the card %u, now %08x, wanted %08x\n", k, m.read8(kNumbers + k), m.read8(kFromCard[k]), now_[k], wanted_[k]);
+    for (unsigned k = 0; k < 3; ++k) {
+        // One that is still to be put in place counts too.
+        const std::uint32_t f = m.read8(kNumbers + k) ? 0 : m.read8(kFromCard[k]) ? now_[k] : wanted_[k];
+        char s[12];
+        std::snprintf(s, sizeof s, "%s%x", k ? "," : "", f);
+        mine += s, any |= f != 0;
+    }
+    const std::string key = print_of_save(m, kSaved) + "=", before = dreamcomp::settings().get(kSetting);
+    std::string all = any ? key + mine : "", one;
+    std::istringstream old(before);
+    for (std::size_t n = any; n < kSaves && std::getline(old, one, ';');)
+        if (!one.empty() && one.rfind(key, 0) != 0)
+            all += (all.empty() ? "" : ";") + one, ++n;
+    if (all == before)
+        return;
+    dreamcomp::settings().set(kSetting, all);
+    // Only this into the file: what the command line set for one session stays out of it.
+    dreamcomp::Settings file;
+    file.load(dreamcomp::settings().file());
+    file.set(kSetting, all);
+    std::printf("graffiti: choice kept with the save%s\n", file.save() ? "" : ": the settings file cannot be written");
+}
+
+void CardGraffiti::loading(dream::Memory& m, std::uint32_t save) {
+    wanted_ = {};
+    const std::string key = print_of_save(m, save) + "=", all = dreamcomp::settings().get(kSetting);
+    if (const auto at = all.find(key); at != std::string::npos)
+        std::sscanf(all.c_str() + at + key.size(), "%x,%x,%x", &wanted_[0], &wanted_[1], &wanted_[2]);
+}
+
+std::uint32_t CardGraffiti::textures(dream::Memory& m, std::uint32_t mask) {
+    if (std::getenv("JSR_GRAFFITI_LOG"))
+        std::printf("graffiti: textures %u, wanted %08x %08x %08x, from the card %u%u%u\n", mask, wanted_[0], wanted_[1], wanted_[2], m.read8(kFromCard[0]), m.read8(kFromCard[1]), m.read8(kFromCard[2]));
+    if (mask & 8)  // from the editor's own pictures
+        return 0;
+    std::uint32_t put = 0;
+    for (unsigned k = 0; k < 3; ++k) {
+        if (!(mask & kMask[k]) || !wanted_[k])
+            continue;
+        const std::uint32_t want = std::exchange(wanted_[k], 0);
+        if (m.read8(kNumbers + k))
+            continue;  // one of the game's has been chosen since
+        const bool found = each_file(k, [&](const std::string& name, const std::vector<std::uint8_t>& d) {
+            if (print_of(d) != want)
+                return false;
+            const auto px = pixels(d, k);
+            if (px.empty())
+                return false;
+            for (std::size_t i = 0; i < px.size(); ++i) m.write16(kPixels[k] + static_cast<std::uint32_t>(2 * i), px[i]);
+            m.write8(kFromCard[k], 1);
+            now_[k] = want, put |= kMask[k];
+            std::printf("graffiti: %s put back\n", name.c_str());
+            return true;
+        });
+        if (!found)
+            std::printf("graffiti: the one chosen before (size %u) is no longer on a card\n", k);
+    }
+    return put;
 }

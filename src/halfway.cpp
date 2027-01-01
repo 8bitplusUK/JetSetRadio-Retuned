@@ -22,8 +22,18 @@ constexpr std::uint32_t kTimerTask = 33u, kPlayers = 0x6Au;
 constexpr std::uint32_t kHasMatrix = 4u, kNew = 0x40u;
 constexpr std::uint32_t kMatrix = 0x2Cu;
 constexpr std::uint32_t kModel = 0x560u, kPose = 0x594u, kHeadOn = 0x620u, kHead = 0x62Cu;  // of a player
-constexpr std::uint32_t kLiftDraw = 0x8C0F948Cu, kCarDraw = 0x8C06B8C4u, kWalkerDraw = 0x8C08A13Cu, kWalkerDrawEnd = 0x8C08A80Cu;
+constexpr std::uint32_t kCarDraw = 0x8C06B8C4u, kWalkerDraw = 0x8C08A13Cu, kWalkerDrawEnd = 0x8C08A80Cu;
+constexpr std::uint32_t kTrailsDraw = 0x8C04676Cu, kTrailsOn = 0x6Cu, kTrailsAt = 0x78u;  // two trails, the ends of each now
+constexpr std::uint32_t kLinesDraw = 0x8C0464B8u, kLinesOn = 0x6Cu, kLinesPairs = 0x70u, kLinesAt = 0x254u;  // two lines of up to 10 pairs
+// Numbers of a task that its draw routine uses as they are: the size of a flash. (Not the video screen of Shibuya, draw
+// 0x8C05C4DC, frame at +0xA0: its pictures are swapped by moving them, half a frame shows none.)
+struct Own {
+    std::uint32_t draw, at;
+    float most;
+};
+constexpr Own kOwn[] = {{0x8C044BA4u, 0x7Cu, 0.5f}};
 constexpr float kCut = 120.0f;  // farther than this in one step is no movement
+constexpr float kFrames = 4.0f;  // nor are more frames of an animation than this
 
 bool in_ram(std::uint32_t a) { return (a & 0x1F000000u) == 0x0C000000u && (a & 3u) == 0; }
 
@@ -88,9 +98,37 @@ bool rigid(const std::array<float, 16>& r) {
                       r[2] * (r[4] * r[9] - r[5] * r[8]);
     return det > 0.9f && r[3] == 0 && r[7] == 0 && r[11] == 0;
 }
+// Does a part of the model jump, appear or vanish between these two frames of the animation? Then nothing lies between them.
+// Kinds of animation with a place, a turn and a size for every frame: 0x10, 0x11, 0x14, 0x15, a track of 16 bytes for each joint.
+bool switches(dream::Memory& m, std::uint32_t model, std::uint32_t motion, std::uint32_t from, std::uint32_t to) {
+    const std::uint32_t kind = m.read32(motion) & 0xFFFFu, length = m.read32(motion) >> 16, tracks = m.read32(motion + 4);
+    if ((kind & 0xFFFAu) != 0x10u || !in_ram(tracks) || from >= length || to >= length) return false;
+    std::vector<std::uint32_t> open{model};
+    for (std::uint32_t joint = 0; !open.empty() && joint < 100;) {
+        const std::uint32_t j = open.back();
+        open.pop_back();
+        if (!in_ram(j)) continue;
+        open.push_back(m.read32(j + 0x30u));
+        open.push_back(m.read32(j + 0x2Cu));
+        const std::uint32_t track = tracks + 16 * joint++, channels = m.read32(track), at = m.read32(track + 4), size = m.read32(track + 12);
+        for (std::uint32_t i = 0; i < 3 && (channels & 4u) && in_ram(size); ++i) {
+            const float a = std::fabs(read_f32(m, size + 12 * from + 4 * i)), b = std::fabs(read_f32(m, size + 12 * to + 4 * i));
+            if (std::min(a, b) < 0.1f * std::max(a, b)) return true;
+        }
+        if (!(channels & 1u) || !in_ram(at)) continue;
+        const auto step = [&](std::uint32_t a, std::uint32_t b) {
+            float by = 0;
+            for (std::uint32_t i = 0; i < 3; ++i) by += std::fabs(read_f32(m, at + 12 * a + 4 * i) - read_f32(m, at + 12 * b + 4 * i));
+            return by;
+        };
+        const float by = step(from, to);
+        if (by > 2 && by > 5 * step((from + length - 1) % length, from) && by > 5 * step(to, (to + 1) % length)) return true;
+    }
+    return false;
+}
 bool is_walker(std::uint32_t draw) { return draw >= kWalkerDraw && draw < kWalkerDrawEnd; }
 
-const char* no_play(dream::Memory& m) {
+const char* no_play_now(dream::Memory& m) {
     if (!m.read32(kShown) || m.read32(kDisabled)) return "no play";
     if (m.read32(kPaused)) return "paused";
     if (m.read32(kBusy)) return "scene";
@@ -104,6 +142,9 @@ const char* no_play(dream::Memory& m) {
     return nullptr;
 }
 }  // namespace
+
+const char* Halfway::no_play(dream::Memory& m) { return no_play_now(m); }
+std::uint32_t Halfway::camera_now(dream::Memory& m) { return m.read32(kCameraTask) + kCameraNow; }
 
 Halfway::Matrix Halfway::matrix_at(dream::Memory& m, std::uint32_t at) {
     Matrix r;
@@ -130,8 +171,10 @@ void Halfway::capture(dream::Memory& m) {
     moved_.clear();
     poses_.clear();
     cars_.clear();
-    lifts_.clear();
     walkers_.clear();
+    numbers_.clear();
+    lines_.clear();
+    trails_.clear();
     if (no_play(m)) {
         steady_ = 0;
         return;
@@ -144,13 +187,25 @@ void Halfway::capture(dream::Memory& m) {
         const std::uint32_t task = m.read32(kTasks + 4 * id);
         if (!in_ram(task)) continue;
         const std::uint32_t draw = m.read32(task + 0x14u);
+        if (draw && !(m.read32(task) & kNew)) {
+            for (const Own& o : kOwn)
+                if (draw == o.draw) numbers_.push_back({task, draw, o.at, read_f32(m, task + o.at), o.most});
+            if (const std::uint32_t pairs = m.read32(task + kLinesPairs); draw == kLinesDraw && m.read32(task + kLinesOn) && pairs <= 10) {
+                Lines l{task, pairs, {}};
+                for (std::uint32_t i = 0; i < 120; ++i) l.corners.push_back(read_f32(m, task + kLinesAt + 4 * i));
+                lines_.push_back(std::move(l));
+            }
+            if (draw == kTrailsDraw && m.read32(task + kTrailsOn)) {
+                Trails o{task, {}};
+                for (std::uint32_t i = 0; i < 12; ++i) o.ends[i] = read_f32(m, task + kTrailsAt + 4 * i);
+                trails_.push_back(o);
+            }
+        }
         if (!draw || (m.read32(task) & (kHasMatrix | kNew)) != kHasMatrix) continue;
         moved_.push_back({id, task, draw, matrix_at(m, task + kMatrix)});
         if (draw == kCarDraw)
             cars_.push_back({task, m.read32(task + 0x7Cu), m.read32(task + 0x8Cu), m.read32(task + 0x6Cu),
                              m.read32(task + 0xACu), 0});
-        else if (draw == kLiftDraw)
-            lifts_.push_back({task, m.read32(task + 0xA0u), m.read32(task + 0xA8u), m.read32(task + 0x6Cu), m.read32(task + 0xACu), 0});
         else if (is_walker(draw))
             walkers_.push_back({task, m.read32(task + 0xD4u), m.read32(task + 0xE0u), m.read32(task + 0x9Cu),
                                 m.read32(task + 0xE4u), m.read32(task + 0xACu)});
@@ -217,7 +272,8 @@ const char* Halfway::hold(dream::Memory& m) {
 }
 
 void Halfway::apply(dream::Memory& m, float t) {
-    walk_.clear();
+    calls_.clear();
+    t_ = t;
     const std::uint32_t now = camera_ + kCameraNow;
     std::array<float, 6> eye{};
     for (std::uint32_t i = 0; i < 6; ++i) eye[i] = eye_[i] + (read_f32(m, now + 4 * i) - eye_[i]) * t;
@@ -264,13 +320,33 @@ void Halfway::apply(dream::Memory& m, float t) {
         write_f32(m, c.task + 0xACu, from + (to - from) * t);
         ++counts.traffic;
     }
-    // The lift of Grind Square: its matrix stays, it goes up and down along an animation, a frame a step.
-    for (const Phase& l : lifts_) {
-        const float from = std::bit_cast<float>(l.frame), to = read_f32(m, l.task + 0xACu);
-        if (cut.count(l.task) || m.read32(l.task + 0xA0u) != l.model || m.read32(l.task + 0xA8u) != l.motion ||
-            !(std::fabs(to - from) <= 2.0f))
-            continue;
-        write_f32(m, l.task + 0xACu, from + (to - from) * t);
+    for (const Number& o : numbers_) {
+        const float to = read_f32(m, o.task + o.at);
+        if (m.read32(o.task + 0x14u) == o.draw && to != o.was && std::fabs(to - o.was) <= o.most) write_f32(m, o.task + o.at, o.was + (to - o.was) * t);
+    }
+    // Every step a line gets a new first pair and the others move on by one: half way along each is the line half a step ago.
+    for (const Lines& l : lines_) {
+        if (m.read32(l.task + 0x14u) != kLinesDraw || !m.read32(l.task + kLinesOn) || m.read32(l.task + kLinesPairs) > 10) continue;
+        const std::uint32_t pairs = std::min(l.pairs, m.read32(l.task + kLinesPairs));
+        for (std::uint32_t line = 0; line < 2; ++line)
+            for (std::uint32_t i = 0; i < 2 * pairs; ++i) {
+                const std::uint32_t k = 60 * line + 3 * i, at = l.task + kLinesAt + 4 * k;
+                float to[3], far = 0;
+                for (std::uint32_t j = 0; j < 3; ++j) to[j] = read_f32(m, at + 4 * j), far += std::fabs(to[j] - l.corners[k + j]);
+                if (!(far < kCut)) continue;
+                for (std::uint32_t j = 0; j < 3; ++j) write_f32(m, at + 4 * j, l.corners[k + j] + (to[j] - l.corners[k + j]) * t);
+            }
+    }
+    // A trail behind a skater's hand or foot: each draw adds its newest pair from here, the older ones stay on the screen.
+    for (const Trails& o : trails_) {
+        if (m.read32(o.task + 0x14u) != kTrailsDraw || !m.read32(o.task + kTrailsOn)) continue;
+        for (std::uint32_t i = 0; i < 4; ++i) {
+            const std::uint32_t at = o.task + kTrailsAt + 12 * i;
+            float to[3], far = 0;
+            for (std::uint32_t j = 0; j < 3; ++j) to[j] = read_f32(m, at + 4 * j), far += std::fabs(to[j] - o.ends[3 * i + j]);
+            if (!(far < kCut)) continue;
+            for (std::uint32_t j = 0; j < 3; ++j) write_f32(m, at + 4 * j, o.ends[3 * i + j] + (to[j] - o.ends[3 * i + j]) * t);
+        }
     }
     for (const Phase& w : walkers_) {
         const std::uint32_t motion = m.read32(w.task + 0xE0u);
@@ -279,15 +355,33 @@ void Halfway::apply(dream::Memory& m, float t) {
             continue;
         const std::uint32_t frames = m.read32(motion) >> 16, to = m.read32(w.task + 0xE4u);
         if (frames < 2 || to != (w.frame + 1) % frames) continue;
-        walk_[w.task] = to == 0 ? static_cast<float>(frames) - (1 - t) : t - 1;
         m.write32(w.task + 0xACu, turn(w.yaw, m.read32(w.task + 0xACu), t));
         ++counts.walkers;
     }
 }
 
-float Halfway::walk(std::uint32_t task) const {
-    const auto it = walk_.find(task);
-    return it == walk_.end() ? 0.0f : it->second;
+// Nearly everything that moves by itself is drawn here: arrows, cans, souls, the lift of Grind Square, sparks, shots, the people's walk. A frame has a
+// fraction, and behind the last one comes the first.
+void Halfway::frame(dream::sh4::Ctx& c, dream::Memory& m, std::uint32_t task, bool extra) {
+    const std::pair key{task, calls_[task]++};
+    const float now = c.fr[4];
+    if (!extra) {
+        frames_[key] = {c.r[4], c.r[5], now};
+        return;
+    }
+    const auto it = frames_.find(key);
+    if (t_ >= 1 || it == frames_.end() || it->second.motion != c.r[5] || it->second.model != c.r[4] || !in_ram(c.r[5])) return;
+    const auto length = static_cast<float>(m.read32(c.r[5]) >> 16);
+    float by = now - it->second.frame;
+    if (by < -length / 2) by += length;
+    if (by > length / 2) by -= length;
+    if (by == 0 || !(std::fabs(by) <= kFrames)) return;
+    if (switches(m, c.r[4], c.r[5], static_cast<std::uint32_t>(std::max(it->second.frame, 0.0f)), static_cast<std::uint32_t>(std::max(now, 0.0f)))) return;
+    float at = now - by * (1 - t_);
+    if (at < 0) at += length;
+    if (at >= length) at -= length;
+    c.fr[4] = at;
+    ++counts.frames;
 }
 
 // The pose shown is a one-frame animation of the skater's own, rewritten in place every step.

@@ -37,6 +37,7 @@
 #include "frontend_common.h"
 #include "hud_editor.h"
 #include "menu_ui.h"
+#include "photo_guides.h"
 #include "soft_render.h"
 
 namespace dreamcomp::frontend {
@@ -52,6 +53,12 @@ public:
         return true;
     }
 };
+
+std::string esc(const std::string& s) {
+    std::string out;
+    for (const char c : s) out += c == '&' ? "&amp;" : c == '<' ? "&lt;" : c == '>' ? "&gt;" : std::string(1, c);
+    return out;
+}
 
 std::vector<std::string> split(const char* s, char sep) {
     std::vector<std::string> out;
@@ -161,6 +168,13 @@ struct Overlay::Impl {
     std::atomic<std::uint64_t> hint_end_ms{0};
     bool hint_started = false;  // game thread
     std::atomic<bool> pillar_on{false};  // 4:3 art on a wider picture: decorate the bars
+    // Photo mode's guides, or a flash or a line of text over the game (photo_guides.h).
+    std::atomic<bool> photo_on{false}, photo_guides{false};
+    std::atomic<std::uint64_t> flash_end_ms{0}, toast_end_ms{0};
+    std::string toast_text;  // under q
+    std::vector<std::uint32_t> blank;  // game thread: shown until a notice's first image is ready
+    bool toast_bad = false;
+    static constexpr std::uint64_t kFlashMs = 300;
 
     // The HUD editor's keys: 1 the outlines, 2 the list; 0 not one. F1 / F2, or with F1 as the
     // menu key, F2 / Shift+F2.
@@ -175,8 +189,15 @@ struct Overlay::Impl {
         return ev.key.key == SDLK_F1 ? 1 : ev.key.key == SDLK_F2 ? 2 : 0;
     }
 
+    // The figures in the corner (Overlay::set_stats): text and window height wanted, and the finished image. Under q.
+    StatsText stats_want;
+    unsigned stats_view = 0;
+    bool stats_new = false;
+    Image stats_front;
+
     // ---- game thread only ------------------------------------------------------------------------
     Image shown;
+    Image stats_shown;
 
     // ---- worker only -----------------------------------------------------------------------------
     std::thread worker;
@@ -187,7 +208,10 @@ struct Overlay::Impl {
     std::unique_ptr<MenuUi> ui;
     std::unique_ptr<HudEditor> hud;
     Rml::Context* context = nullptr;
+    Rml::Context* stats_context = nullptr;
+    Rml::ElementDocument* stats_doc = nullptr;
     Rml::ElementDocument* hint_doc = nullptr;
+    PhotoGuides guides;
     bool hint_shown = false;
     int hint_alpha = -1;  // tenths, as last rendered
     std::string notice_state;  // what the notice document last rendered (hint, bars, geometry)
@@ -261,6 +285,7 @@ struct Overlay::Impl {
             // Awake often while there is something to animate or a script to step; otherwise
             // only when the game thread has news.
             const bool busy = open.load() || hint_on.load() || pillar_on.load() || hint_shown ||
+                              photo_on.load() || guides.shown() ||
                               (!script.empty() && !script_started) || script_started;
             if (busy)
                 cv.wait_for(lock, std::chrono::milliseconds(15));
@@ -274,12 +299,17 @@ struct Overlay::Impl {
             want_open = want_hud = false;
             auto list = std::exchange(want_list, std::nullopt);
             const DrawMode mode = want;
+            const bool do_stats = std::exchange(stats_new, false);
+            const StatsText stats = do_stats ? stats_want : StatsText{};
+            const unsigned stats_h = stats_view;
             const std::uint64_t frame = vblank_frame;
             lock.unlock();
             if (do_hud)
                 open_hud(hud_list.load());
             if (list && !open_list(std::move(*list)))
                 answer_list({});
+            if (do_stats)
+                draw_stats(stats, stats_h);
             work(evs, do_open, mode, frame);
             lock.lock();
         }
@@ -295,8 +325,18 @@ struct Overlay::Impl {
                         static_cast<unsigned long long>(frame));
         }
         step_script();
-        if (hint_shown && (open.load() || (!hint_on.load() && !pillar_on.load())))
+        if (hint_shown && (open.load() || photo_on.load() || (!hint_on.load() && !pillar_on.load())))
             hide_hint();
+        if (guides.shown() && (open.load() || !photo_on.load())) {
+            guides.hide();
+            if (ui)
+                ui->set_visible(true);
+            laid_out = DrawMode{};
+        }
+        if (!open.load() && photo_on.load()) {
+            work_guides(mode);
+            return;
+        }
         if (!open.load() && (hint_on.load() || pillar_on.load())) {
             work_hint(mode);
             return;
@@ -334,6 +374,8 @@ struct Overlay::Impl {
             laid_out = mode;
             need_render = true;
         }
+        if (std::string path; folder_answer().take(path) && !path.empty())
+            ui->folder_picked(path);
         bool redraw = need_render;
         if (hud_mode.load()) {
             hud->tick();
@@ -345,6 +387,61 @@ struct Overlay::Impl {
         if (!redraw)
             return;
         render_image(mode);
+    }
+
+    // Overlay thread. A context of its own, only as large as two lines of text: the game goes on while this is drawn.
+    void draw_stats(const StatsText& s, unsigned view_h) {
+        if (s.figures.empty() || view_h == 0 || !init())
+            return;
+        if (!stats_doc) {
+            stats_context = Rml::CreateContext("stats", Rml::Vector2i(860, 56));
+            const auto fe = ctx.exe_dir / "frontend";
+            std::string rml =
+                "<rml><head><title>stats</title><style>"
+                "body#st-body { width: 100%; height: 100%; font-family: Inter; font-size: 14dp; color: #ffffff;"
+                " background-color: rgba(0, 0, 0, 0); }"
+                "#st-box { position: absolute; left: 6dp; top: 4dp; padding: 2dp 10dp; border-radius: 4dp; white-space: nowrap;"
+                " background-color: rgba(10, 14, 20, 175); }"
+                "#st-f { display: block; height: 20dp; line-height: 20dp; font-weight: bold; }"
+                "#st-f span { display: inline-block; margin-right: 16dp; }"
+                "#st-f span.last { margin-right: 0; }"
+                "#st-s { display: block; height: 18dp; line-height: 18dp; font-size: 12dp; color: #c9ccd1; }"
+                "</style>";
+            std::error_code ec;
+            if (std::filesystem::exists(fe / "port.rcss", ec))
+                rml += "<link type=\"text/rcss\" href=\"port.rcss\"/><style>body#st-body { background-color: rgba(0, 0, 0, 0); }</style>";
+            rml += "</head><body id=\"st-body\"><div id=\"st-box\"><div id=\"st-f\"></div><div id=\"st-s\"></div></div></body></rml>";
+            const auto g = (fe / "stats.rml").generic_u8string();
+            std::string source(reinterpret_cast<const char*>(g.data()), g.size());
+            std::replace(source.begin(), source.end(), ':', '|');
+            stats_doc = stats_context ? stats_context->LoadDocumentFromMemory(rml, source) : nullptr;
+            if (!stats_doc)
+                return;
+            stats_doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+        }
+        const float dp = std::max(1.0f, static_cast<float>(view_h) / 720.0f);  // readable in a small window too
+        const unsigned w = static_cast<unsigned>(860.0f * dp), h = static_cast<unsigned>(56.0f * dp);
+        stats_context->SetDimensions(Rml::Vector2i(static_cast<int>(w), static_cast<int>(h)));
+        stats_context->SetDensityIndependentPixelRatio(dp);
+        std::string f;
+        for (std::size_t i = 0; i < s.figures.size(); ++i)
+            f += (i + 1 == s.figures.size() ? "<span class=\"last\">" : "<span>") + esc(s.figures[i]) + "</span>";
+        if (Rml::Element* e = stats_doc->GetElementById("st-f"))
+            e->SetInnerRML(f);
+        if (Rml::Element* e = stats_doc->GetElementById("st-s")) {
+            e->SetInnerRML(esc(s.settings));
+            e->SetProperty("display", s.settings.empty() ? "none" : "block");
+        }
+        stats_context->Update();
+        soft->begin(w, h);
+        stats_context->Render();
+        need_render = true;  // the renderer's picture was used for this
+        std::lock_guard<std::mutex> lock(q);
+        stats_front.px = soft->pixels();
+        stats_front.w = w;
+        stats_front.h = h;
+        stats_front.y = view_h;
+        ++stats_front.seq;
     }
 
     void render_image(const DrawMode& mode) {
@@ -373,6 +470,73 @@ struct Overlay::Impl {
             prof_mark = now;
             prof_renders = prof_render_ns = 0;
         }
+    }
+
+    void work_guides(const DrawMode& mode) {
+        if (mode.w == 0 || mode.h == 0 || !init())
+            return;
+        if (!guides.shown()) {
+            ui->set_visible(false);
+            if (!guides.show(*context, *ui, ctx.exe_dir / "frontend"))
+                return;
+            laid_out = DrawMode{};
+        }
+        if (mode != laid_out) {
+            if (mode.frame)
+                layout(mode.w, mode.h, mode.vw, mode.vh);
+            else
+                layout_window(mode.w, mode.h);
+            laid_out = mode;
+            need_render = true;
+        }
+        PhotoGuides::State s;
+        const std::uint64_t now = SDL_GetTicks(), flash = flash_end_ms.load();
+        s.guides = photo_guides.load();
+        s.flash = now < flash ? static_cast<int>((flash - now) * 10 / kFlashMs) : 0;
+        if (now < toast_end_ms.load()) {
+            std::lock_guard<std::mutex> lock(q);
+            s.toast = toast_text;
+            s.bad = toast_bad;
+        }
+        picture_rect(mode, s.x, s.y, s.w, s.h);
+        if (guides.update(s) || need_render)
+            render_image(mode);
+    }
+
+    // Where the game's picture is, in context pixels. In frame mode the context is the picture; in window mode the
+    // picture is letterboxed into the window at its own shape.
+    void picture_rect(const DrawMode& mode, float& px, float& py, float& pw, float& ph) const {
+        px = py = 0;
+        pw = static_cast<float>(vis_w), ph = static_cast<float>(vis_h);
+        if (mode.frame || !ctx.picture_aspect)
+            return;
+        const float pa = ctx.picture_aspect(), wa = pw / std::max(1.0f, ph);
+        if (wa > pa) {
+            const float w = ph * pa;
+            px = (pw - w) * 0.5f;
+            pw = w;
+        } else {
+            const float h = pw / pa;
+            py = (ph - h) * 0.5f;
+            ph = h;
+        }
+    }
+
+    // Game thread: true while there is something of it to draw.
+    bool photo_active() {
+        const auto& still = dream::host::still();
+        const std::uint64_t now = SDL_GetTicks();
+        photo_guides = still.active && still.guides;
+        const bool on = still.active || now < flash_end_ms.load() || now < toast_end_ms.load();
+        if (photo_on.exchange(on) != on) {
+            if (on && !open.load()) {  // not the picture of the last time
+                shown = Image{};
+                std::lock_guard<std::mutex> lock(q);
+                front.px.clear();
+            }
+            cv.notify_one();
+        }
+        return on;
     }
 
     // ---- the start-up hint ("Press F1 to open the menu") ------------------------------------
@@ -438,23 +602,10 @@ struct Overlay::Impl {
         const int alpha = !hint_on.load() || now >= end
                               ? 0
                               : static_cast<int>(std::min<std::uint64_t>(10, (end - now) / 60));
-        // The bars beside 4:3 art: where the 4:3 middle of the picture is, in context pixels. In
-        // frame mode the context is the picture; in window mode the picture is letterboxed into
-        // the window at its own shape.
+        // The bars beside 4:3 art: where the 4:3 middle of the picture is.
         const bool bars = pillar_on.load() && ctx.picture_aspect;
-        float px = 0, py = 0, pw = static_cast<float>(vis_w), ph = static_cast<float>(vis_h);
-        if (bars && !mode.frame) {
-            const float pa = ctx.picture_aspect(), wa = pw / std::max(1.0f, ph);
-            if (wa > pa) {
-                const float w = ph * pa;
-                px = (pw - w) * 0.5f;
-                pw = w;
-            } else {
-                const float h = pw / pa;
-                py = (ph - h) * 0.5f;
-                ph = h;
-            }
-        }
+        float px, py, pw, ph;
+        picture_rect(mode, px, py, pw, ph);
         const float side = bars ? std::max(0.0f, (pw - ph * 4.0f / 3.0f) * 0.5f) : 0.0f;
         // A newer release (dreamcomp/update.h) is named on the hint; the check usually answers
         // before the game's first frame, and the hint redraws if it answers later.
@@ -582,6 +733,7 @@ struct Overlay::Impl {
                     ctx.applied();
             });
         };
+        host.pick_folder = [this](const std::string& start) { post([start] { pick_folder(start); }); };
         host.list_picked = [this](const std::string& id) {
             answer_list(id);
             close();
@@ -609,6 +761,19 @@ struct Overlay::Impl {
             hud.reset();
         }
         return true;
+    }
+
+    // The system's dialog runs on its own, and may answer after the overlay is gone.
+    static DialogResult& folder_answer() {
+        static DialogResult r;
+        return r;
+    }
+    static void pick_folder(const std::string& start) {
+        int n = 0;
+        SDL_Window** list = SDL_GetWindows(&n);
+        SDL_ShowOpenFolderDialog(dialog_done, &folder_answer(), list && n > 0 ? list[0] : nullptr,
+                                 start.empty() ? nullptr : start.c_str(), false);
+        SDL_free(list);
     }
 
     // The HUD editor (F1 outlines, F2 the list): the menu's page hidden, the editor's shown, over
@@ -957,7 +1122,7 @@ struct Overlay::Impl {
     const std::uint32_t* render_window(unsigned vw, unsigned vh, bool& changed) {
         changed = false;
         run_guest_actions();
-        const bool notice = hint_active() | pillar_active();
+        const bool notice = hint_active() | pillar_active() | photo_active();
         if ((!open.load() && !notice) || vw == 0 || vh == 0)
             return nullptr;
         {
@@ -967,14 +1132,25 @@ struct Overlay::Impl {
         }
         const DrawMode mode{vw, vh, vw, vh, false, small_menu()};
         changed = take_image(mode);
-        if (shown.mode != mode || shown.px.size() != static_cast<std::size_t>(vw) * vh)
-            return nullptr;  // not drawn at this size yet (a resize): nothing this frame
+        if (shown.mode != mode || shown.px.size() != static_cast<std::size_t>(vw) * vh) {
+            // Not drawn at this size yet. Over a running game an empty image, not "none": that would send the picture
+            // through draw(), which asks for another size, and the two would undo each other's image for seconds.
+            if (open.load())
+                return nullptr;
+            changed = true;
+            blank.assign(static_cast<std::size_t>(vw) * vh, 0u);
+            return blank.data();
+        }
+        if (!blank.empty()) {
+            changed = true;
+            blank = {};
+        }
         return shown.px.data();
     }
 
     void draw(std::uint32_t* px, unsigned w, unsigned h, unsigned vw, unsigned vh) {
         run_guest_actions();
-        const bool notice = hint_active() | pillar_active();
+        const bool notice = hint_active() | pillar_active() | photo_active();
         if ((!open.load() && !notice) || !px || w == 0 || h == 0)
             return;
         const DrawMode mode{w, h, vw, vh, true, small_menu()};
@@ -1039,7 +1215,7 @@ bool Overlay::on_event(const void* sdl_event) {
 bool Overlay::is_open() const { return impl_->open.load(); }
 bool Overlay::menu_open() const { return impl_->open.load() && !impl_->hud_mode.load(); }
 bool Overlay::is_visible() {
-    const bool notice = impl_->hint_active() | impl_->pillar_active();
+    const bool notice = impl_->hint_active() | impl_->pillar_active() | impl_->photo_active();
     return impl_->open.load() || notice;
 }
 void Overlay::draw(std::uint32_t* rgba, unsigned w, unsigned h, unsigned view_w, unsigned view_h) {
@@ -1049,6 +1225,51 @@ const std::uint32_t* Overlay::render_window(unsigned view_w, unsigned view_h, bo
     return impl_->render_window(view_w, view_h, changed);
 }
 void Overlay::on_vblank(std::uint64_t frame) { impl_->on_vblank(frame); }
+void Overlay::flash() {
+    impl_->flash_end_ms = SDL_GetTicks() + Impl::kFlashMs;
+}
+void Overlay::toast(std::string text, bool bad, unsigned ms) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->q);
+        impl_->toast_text = std::move(text);
+        impl_->toast_bad = bad;
+    }
+    impl_->toast_end_ms = SDL_GetTicks() + (ms ? ms : bad ? 6000 : 2000);
+}
+void Overlay::set_stats(StatsText text) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->q);
+        if (text == impl_->stats_want)
+            return;
+        impl_->stats_want = std::move(text);
+        impl_->stats_new = true;
+        if (impl_->stats_want.figures.empty())
+            impl_->stats_front.px.clear(), impl_->stats_shown.px.clear();
+    }
+    impl_->cv.notify_one();
+}
+const std::uint32_t* Overlay::stats_image(unsigned view_h, unsigned& w, unsigned& h, bool& changed) {
+    auto& i = *impl_;
+    changed = false;
+    bool notify = false;
+    {
+        std::lock_guard<std::mutex> lock(i.q);
+        if (i.stats_want.figures.empty())
+            return nullptr;
+        if (i.stats_view != view_h)
+            i.stats_view = view_h, i.stats_new = notify = true;
+        if (i.stats_front.seq != i.stats_shown.seq && !i.stats_front.px.empty()) {
+            std::swap(i.stats_shown.px, i.stats_front.px);
+            i.stats_shown.w = i.stats_front.w, i.stats_shown.h = i.stats_front.h;
+            i.stats_shown.seq = i.stats_front.seq;
+            changed = true;
+        }
+    }
+    if (notify)
+        i.cv.notify_one();
+    w = i.stats_shown.w, h = i.stats_shown.h;
+    return i.stats_shown.px.empty() ? nullptr : i.stats_shown.px.data();
+}
 void Overlay::on_paused_tick() { impl_->run_guest_actions(); }
 
 }  // namespace dreamcomp::frontend

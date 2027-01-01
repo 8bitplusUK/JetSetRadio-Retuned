@@ -62,7 +62,8 @@ For a game that draws every second vblank (Jet Set Radio). The first vblank of a
 the blend of it and the one before, the second the picture itself: one present per vblank as
 before, so it works on a 60 Hz display and nothing sleeps or waits. It adds one vblank of delay
 (16.7 ms). The game's logic is untouched. Port: `PortInfo::draw_tags = true` and hooks; setting
-`smooth60` (default off).
+`smooth60` (default off; with `PortInfo::redraw60` it is on as `redraw`, `true` means the same there, and
+`blend` gives blended pictures only, for tests).
 
 **Pacing (2026-12-23).** A vblank with a new picture did all the work (tracking, blending, two
 draws), the next none. Now the blend runs on its own thread from the end of `Live::render()`, and

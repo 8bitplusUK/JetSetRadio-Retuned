@@ -2,12 +2,14 @@
 #pragma once
 
 #include <RmlUi/Core.h>
+#include <SDL3/SDL.h>
 
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -16,6 +18,27 @@ namespace dreamcomp::frontend {
 inline std::string u8_path(const std::filesystem::path& p) {
     const auto s = p.u8string();
     return std::string(reinterpret_cast<const char*>(s.data()), s.size());
+}
+
+// What a file dialog answered. SDL may call back on another thread; the main loop picks it up with take().
+struct DialogResult {
+    std::mutex m;
+    bool ready = false;
+    std::string path;  // empty: cancelled
+    bool take(std::string& out) {
+        std::lock_guard<std::mutex> lock(m);
+        if (!ready)
+            return false;
+        ready = false;
+        out = path;
+        return true;
+    }
+};
+inline void SDLCALL dialog_done(void* user, const char* const* files, int /*filter*/) {
+    auto* r = static_cast<DialogResult*>(user);
+    std::lock_guard<std::mutex> lock(r->m);
+    r->ready = true;
+    r->path = files && files[0] ? files[0] : "";
 }
 
 // Files that exist only in memory, by name ("mem-..."): pictures the launcher draws itself. Change

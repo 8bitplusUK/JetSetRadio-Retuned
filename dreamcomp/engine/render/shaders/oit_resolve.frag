@@ -93,9 +93,14 @@ void main() {
         const float kz = z[i];
         const uint kid = id[i], kc = colour[i], kb = blend[i];
         int j = i - 1;
-        while (j >= 0 && (z[j] > kz ||
-                           (z[j] == kz && ((blend[j] >> 6) > (kb >> 6) ||
-                                           ((blend[j] >> 6) == (kb >> 6) && id[j] > kid))))) {
+        // Counted, and the end of the list tested on its own: as one `while` condition, Mesa's software renderer
+        // (llvmpipe) never left this loop.
+        for (int step = 0; step < kMax; ++step) {
+            if (j < 0)
+                break;
+            if (!(z[j] > kz || (z[j] == kz && ((blend[j] >> 6) > (kb >> 6) ||
+                                               ((blend[j] >> 6) == (kb >> 6) && id[j] > kid)))))
+                break;
             z[j + 1] = z[j];
             id[j + 1] = id[j];
             colour[j + 1] = colour[j];

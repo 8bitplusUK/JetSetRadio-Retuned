@@ -81,6 +81,15 @@ The launcher's import writes `JETSET___S01` and so on (`src/graffiti.cpp`), at m
 **The save does not remember a card graffiti**: for one of those `0x8C09E86E` stores number 0 (first of the size) at
 `0x8C10FED4` + 0x3E5 + size, so after a restart it has to be chosen again. Seen by script with an import, saved, then
 restarted. Removing the file is harmless. Scripts: `work/tools-graffiti/`.
+**The port remembers it (2026-12-30, `CardGraffiti` in `src/graffiti.cpp`)**, the save itself is not changed. Each size has a
+picture in memory (ARGB1555: small `0x8CFB0000`, large `0x8CFA0000`, extra large `0x8CF80000`), a mark "from the card"
+(`0x8C2C74D6` / `D5` / `D4`) and a texture made from it by `0x8C095370` (r4: 4 / 2 / 1; bit 8 = the editor's). Choosing one
+from the card reads the file to `0x8C800000` (without its 0x280 bytes of header and icon), decodes it there and calls
+`0x8C095844`: the hook looks for the file with these bytes on the cards. `0x8C02CA60` scrambles the save with eight random
+bytes before it goes to the card, `0x8C02CB4C` undoes that after loading (both at `0x8CFC0000`, 0x3F0 bytes), so each saved
+state has a fingerprint (taken at `0x8C02BFC0`, the call after the scrambling, whose own exit hook gets lost): the setting `card_graffiti` = "SAVE=small,large,extra large;..." holds the fingerprints of the files,
+for the last 16 saves. After loading, the picture goes back right before its texture is made (the old one is released with `0x8C095718` first: the game's artwork is ARGB4444), if the save's number is 0. A
+file that is gone, another save or a new game: the game's own artwork, as before. `JSR_GRAFFITI_LOG=1` compares our picture with the game's.
 In the list they are green squares marked E after the game's own. Test cards: `work/tools-path/card-with-custom-large.bin`.
 
 ## Idle skip
@@ -134,10 +143,10 @@ wait forced to one vblank the demo's camera reaches the same places at the same 
 half the time: double speed. The draw pass is not pure either: it writes about 1.4 MB, and running
 it twice changed the demo's camera from step 1616. So 60 pictures are made by blending.
 
-**`smooth60 = redraw`** (menu: "Redraw 60"; 2026-12-29): in the levels the game draws the pictures between itself; how, what
+**`smooth60 = redraw`** (menu: "Redraw 60"; 2026-12-29; the default since 1.3.0): in the levels the game draws the pictures between itself; how, what
 is moved and what is not: `docs/findings/redrawn-60-phase-2.md`. Code: `src/halfway.cpp`.
 
-**Setting `smooth60`** (default off; menu: Display, Frame rate, "Smooth 60"; dreamcomp `docs/INTERPOLATION.md`). Hooks:
+**Blended pictures** ("Smooth 60" up to 1.2.1; since 1.3.0 not a choice of its own, but what Redraw 60 shows in the garage, menus, loading screens and City Explore; for tests `smooth60=blend`; dreamcomp `docs/INTERPOLATION.md`). Hooks:
 
 | Address | What |
 |---|---|
@@ -188,12 +197,36 @@ The new stance is faded in over 8 steps (`JSR_BOOST_FADE=N`; 0 = the cut), see b
 Owner's first session (`work/play-boost1.log`): 39 grinds, 116 boosts, landing at 77 % of the top
 speed (median). A boost at a crawl is tiny (0.55 -> 0.59 did not beat the slope).
 
+## Skating backwards (2026-12-30)
+
+Player +0x1DC is 1 while the character faces backwards. The pose (`0x8C03EFB4`) sets and clears it by the flags at
++0x1C of an animation's row (table under "How the player's animations change"; the second half is the backwards
+version): 4 / 0x10 set / clear it when the animation starts, 8 / 0x20 when it ends.
+
+| Address | What |
+|---|---|
+| `0x8C06BD94` | step on the ground (player +0x6C, state 0); `0x8C06BFEC` chooses the animation: 6 skating, 4 rolling, 12 braking, **15 the switch**, 16 turning round when standing |
+| `0x8C01A6D8` | the stick went back and forward again in time (its last ten angles at +0x190, tilts at +0x1B4) |
+| `0x8C06C1C4` | starts the switch: +0x210 (braking) and +0x218 = 0, +0x214 = 1, animation 15, +0x3D8 = 3 (the points three steps on), +0x228 = 1 (nothing else until it ends, 17 steps), +0x894 = 14 (the move, for a mission's list `0x8C0FF94C`) |
+| `0x8C05B4A0` | points for a trick (r4 player, r6 kind; 5 = "Turn", by `0x8C05B2EC`): 10 to 100 by the length of the chain (+0x3D0; table `0x8C183FB8`), times 1 to 6. Clears +0x3D4, the way ridden towards the next points for grinding |
+| `0x8C08E818` | a mission's list of moves to do (+0x610, inferred): the switch is done |
+| `0x8C020AF4` | step on a rail (state 4). The game has no switch there; all six stances have a backwards version |
+
+The step passes only A, B, L, R and the stick to the player (`0x8C027D30`), so Y (0x200) was free in play.
+
+**Setting `quick_switch`** (default on; menu: Mods, "Reverse skating (Y)"; `QuickSwitch` in `src/jetsetradio.cpp`): Y
+starts the switch without the stick move and the braking, with the points the game gives; it waits six steps
+for its chance (before a landing). On a rail it flips +0x1DC and fades to another stance over 8 steps. It gives the
+points of a turn, at most once in 34 vblanks as on the ground (owner), with +0x3D4 put back; the ride and the
+grind's own points are unchanged. The game's functions are called with `QuickSwitch::call`: called plainly, the rest of
+the hook was lost. Not in City Explore. Tests: `JSR_SWITCH_AT=F,F` (in demos too), `JSR_PLAYER_LOG=1`.
+
 ## Music player (2026-12-23)
 
 The garage's music player is one VQ RGB565 picture, 1024x1024 (640x478 used), and a 128x128
 ARGB4444 dial. Both are grey in the original (largest difference between a pixel's colours: 9 of
-255). **Setting `radio_colour`** (default on; menu: Mods, "Colourful radio") paints them when they
-are decoded: `src/radio_colours.cpp`, our outlines and colours over the disc's own shading.
+255). They are painted when they
+are decoded (always since 1.3.0; before, setting `radio_colour`): `src/radio_colours.cpp`, our outlines and colours over the disc's own shading.
 
 ## How the player's animations change
 
@@ -398,6 +431,15 @@ The owner's choice instead of the story missions: no rivals, hunters or police, 
   `0x8C05E0CC`; states `0x8C2C6B40[slot]` (0 none, 1 coming, 2 there). Scenery of a district that is not loaded is not
   drawn. Gates load and drop them. Shibuya has 1, 2, 3, Kogane 1 and 2 (0 and 3 are 1 again), Benten 0 and 1; other
   numbers give bad reads. `load_districts` loads them all, `drop_district` keeps them.
+- **The game stops while the district the player is in is not there** (loader step `0x8C05E1C4`: "Now Loading", player's step
+  not called). A stage loads with the district of the mission's own start. Our start in Benten is in the other one (0), so
+  arriving stopped for 76 vblanks with half the city missing (fixed 2026-12-31): hook `stage_loading` on the loading screen's
+  step `0x8C0CA9F8` (state +6Ch; 12 = waits for the loader task `*0x8C1B4F18`) loads that district there too, about 24
+  vblanks more of loading. In Shibuya and Kogane our start is in the district already loaded. `JSR_OWN_DISTRICTS=1` = without.
+- **The final stage has no zones or districts**: no zone table (`0x8C2E46A8` = 0), zone -1. The game still asks for the zone's
+  district at every step (`0x8C0C32F8`: table + 4 * zone) and so read `0xFFFFFFFC`, in the story missions too. Those were all
+  of the "bad reads" counted there. The result is not used in that stage. Hook `zone_district` (2026-12-31) gives the same 0
+  without the read, to the same cycle: story missions 0 and 1, Jet Tech and City Explore identical to before in every memory write.
 - **They do not fit in the console's 8 MB of video memory**: Shibuya needs 344 textures and got 327, Benten 346 and
   342; the ones without room are drawn black. Loading only the nearest worked, but each change in Benten stopped
   the picture for 98 vblanks. So while exploring, textures go into 8 MB more behind the console's (`texture_room`,
@@ -438,3 +480,29 @@ The garage's INTERNET sign (it opens City Explore) is painted over with EXPLORE 
 (`src/explore_sign.cpp`, `PortInfo::repaints`): a 256x256 picture with the white signs at the sides and a 512x512 one with the selected
 sign, one pair per language. The caption below is text: `*0x8C800348` is the record of the garage's texts, loaded each time the garage opens;
 its first pointer (+0x10) is this line. `explore_caption` replaces it only when it reads exactly as the original.
+
+## Photo Mode (2026-12-30)
+
+`src/photo.cpp`, `photo_mode()` in `src/jetsetradio.cpp`. In hook `draw_pass` (`0x8C0B34D0`) the step has been made and
+is about to be drawn. Photo Mode stays there and lets the pass run again for each picture, with a camera of its own;
+every run is undone (`ExtraPass`, as in Redraw 60). So the console's clock, sound, score and random numbers stand
+still, and what follows is what would have followed: street and boss fight, three visits each, are the same to the
+last memory write, sound sample and card byte as without. Only with a player (task) and not in scenes; in City Explore
+the button takes a picture at once. The camera (task + `0x190`) goes round the player's chest (player + `0x854`),
+14 to 70 units away (the game keeps 30 to 43); circles at both limits were complete in all five cities tried.
+
+**The solid world**, as the collision pass `0x8C0B41E4` reads it. The lists are empty again when the step is drawn, so
+their lengths are noted at its entry (hook `solids_pass`). Everything ends in strips of 36 bytes: box (smallest corner,
+largest corner: not a sphere), +24 point numbers, +28 triangles (low half), +32 mask (1 floors, 2 walls, 4 rails; the
+camera is stopped by 1 and 2), +34 kind of ground.
+
+| Where | What | Shape |
+|---|---|---|
+| `*0x8C2F7B74`, task `0x8C2F7B78` | the city | 32 x 32 cells of (entries, count), 128 units wide, used again every 4,096 units. Entry of 16 bytes: points, strip, lowest and highest y, mask, z block << 8 / x block (cell number >> 5) |
+| `0x8C2F7AA4`, full lists `0x8C2F7B6C`, last one's length `0x8C2F7B70` | things in parts (31 in Bantam Street) | +8 parts, +12 count, +16 box; part of 24 bytes: mask +2, mesh +4 (two sets of points, +16 says which) |
+| `0x8C2F79D4`, `0x8C2F7A9C`, `0x8C2F7AA0` | other things (none seen yet) | tree: kind 1 = box with children, kind 5 = mesh |
+
+Lists hold 50 x (root, owner, task); a task with a word at `0x8C2E619C` + 4 x id is off. Water is not solid: with
+nothing below it the camera stays above the player's feet. With a wall close behind, it goes up and over the player.
+Known: by the curved billboard in Grind Square the sign can fill the view (drawn where it is not solid).
+Tests: `JSR_PHOTO_LOG=1`, `JSR_PHOTO_FAR=n`, `JSR_STAGE_PLAY=1` with `JSR_EXPLORE=stage,mission`; `work/tools-photo/`.

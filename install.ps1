@@ -448,11 +448,17 @@ if (-not (Select-String -LiteralPath (Join-Path $Logs "configure.log") -Pattern 
 
 # ---------------------------------------------------------------------------------------------
 Write-Step "6/7  Recompiling the game"
-Write-Note "Please wait, this part takes a while (10-30 minutes, depending on the PC)."
-Write-Note "Near the end the step counter can stop for several minutes while the largest"
-Write-Note "translated files compile. That is normal."
+# The translated files need up to 700 MB of memory each while they compile: on a PC with many threads
+# and little memory, fewer at a time.
+$Jobs = [Environment]::ProcessorCount
+try {
+    $byMemory = [int][Math]::Floor((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 716800)
+    $Jobs = [Math]::Max(1, [Math]::Min($Jobs, $byMemory))
+} catch { }
+Write-Note "Please wait, this part takes a while (about 2 to 15 minutes, depending on the PC)."
+Write-Note "Compiling $Jobs files at a time."
 $rc = Invoke-LongStep -Activity "Recompiling Jet Set Radio Retuned" -File $CMake -Ninja `
-    -Arguments @("--build", $Build, "--target", "jetsetradio_boot", "--parallel") -Log (Join-Path $Logs "build.log")
+    -Arguments @("--build", $Build, "--target", "jetsetradio_boot", "--parallel", "$Jobs") -Log (Join-Path $Logs "build.log")
 if ($rc -ne 0) { Stop-Install "the build failed. The full log is in $Logs\build.log." }
 $Exe = Join-Path $Build "game\jetsetradio-recomp.exe"
 if (-not (Test-Path -LiteralPath $Exe)) { Stop-Install "the build finished but $Exe is missing." }

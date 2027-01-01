@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -14,7 +16,11 @@
 #include "dream/render/tsp.h"
 
 #include "geometry_frag.h"
+#include "geometry_bound_frag.h"
+#include "geometry_oit_bound_frag.h"
 #include "geometry_oit_frag.h"
+#include "modvol_bound_frag.h"
+#include "modvol_flat_frag.h"
 #include "geometry_vert.h"
 #include "modvol_frag.h"
 #include "modvol_vert.h"
@@ -26,7 +32,7 @@ namespace {
 // Vertex layout handed to the shaders: position (x, y, 1/w), texture coordinates, base colour and
 // offset colour as floats. Nine floats; unpacking the colours here keeps the shader simple and the
 // cost is a frame's worth of arithmetic on the CPU, which is nothing beside the draw calls.
-constexpr std::size_t kFloatsPerVertex = 3 + 2 + 4 + 4 + 1;  // ... + table fog factor
+constexpr std::size_t kFloatsPerVertex = 3 + 2 + 4 + 4 + 1 + 1;  // ... + table fog factor + depth bound
 
 // ISP/TSP instruction word (Flycast's ISP_TSP union): the fields that decide pipeline state.
 constexpr std::uint32_t isp_depth_mode(std::uint32_t isp) {
@@ -90,6 +96,56 @@ VkShaderModule make_module(VkDevice device, const std::uint32_t* code, std::size
     VkShaderModule m = VK_NULL_HANDLE;
     vkCreateShaderModule(device, &ci, nullptr, &m);
     return m;
+}
+
+// Depth bound (dreamcomp). The shaders write the depth f(z) = log2(1 + 100000 z) / 34 of z = 1/w, so the card cannot
+// know a pixel is hidden before shading it. But f lies below each of its tangents, and a tangent is linear in z, as
+// what the rasteriser interpolates is linear across the screen. So the tangent at a middle point of a strip, plus
+// a margin for rounding, is a depth no pixel of it exceeds: given to the card as the vertices' depth, it only ever
+// rejects pixels the exact test would have rejected. 1: reject nothing by it.
+// Any point will do as the middle, so it is one of 32 to a doubling, whose logarithms are in a table.
+struct DepthBound {
+    float at = 1.0f, slope = 0.0f;
+    DepthBound(float low, float high) {
+        if (!(high < 1e6f) || !(low > -1e6f) || !(high < 1000.0f * std::max(low, 1e-5f)))
+            return;  // too long a reach for the margin, or no number at all
+        struct Point {
+            float log, inverse;
+        };
+        static const std::array<Point, 32> points = [] {
+            std::array<Point, 32> t{};
+            for (std::size_t i = 0; i < t.size(); ++i) {
+                const float m = 1.0f + static_cast<float>(i) / 32.0f;
+                t[i] = {std::log2(m), 1.0f / m};
+            }
+            return t;
+        }();
+        // Halfway between the two as bit patterns is close to their geometric mean.
+        const std::uint32_t a = std::bit_cast<std::uint32_t>(1.0f + 100000.0f * std::max(low, 1e-5f)),
+                            b = std::bit_cast<std::uint32_t>(1.0f + 100000.0f * std::max(high, 1e-5f)),
+                            mid = (a + b) / 2;
+        const auto power = static_cast<std::int32_t>(mid >> 23) - 127;
+        const Point& p = points[(mid >> 18) & 31u];
+        const float two = std::bit_cast<float>(static_cast<std::uint32_t>(127 - power) << 23);  // 2 to the -power
+        const float inverse = p.inverse * two;
+        // f(z) <= f(m) + (W(z) / W(m) - 1) / (34 ln 2), W(z) = 1 + 100000 z
+        constexpr float kSteep = 1.0f / (34.0f * 0.693147181f);
+        slope = 100000.0f * inverse * kSteep;
+        at = (static_cast<float>(power) + p.log) / 34.0f + (inverse - 1.0f) * kSteep + 1.0e-4f;
+    }
+    float operator()(float z) const {
+        const float bound = at + slope * z;
+        return bound == bound ? bound : 1.0f;
+    }
+};
+
+// DREAM_GPU_OLD=sum (tests): 1 solid, 2 translucent, 4 shadow volumes as without the bound, 8 their other passes too.
+bool as_before(int part) {
+    static const int parts = [] {
+        const char* v = std::getenv("DREAM_GPU_OLD");
+        return v ? std::atoi(v) : 0;
+    }();
+    return (parts & part) != 0;
 }
 
 struct PushConstants {
@@ -180,6 +236,16 @@ bool Renderer::create(Context& ctx, VkRenderPass render_pass) {
     fs_ = make_module(ctx.device(), geometry_frag, sizeof geometry_frag);
     mv_vs_ = make_module(ctx.device(), modvol_vert, sizeof modvol_vert);
     mv_fs_ = make_module(ctx.device(), modvol_frag, sizeof modvol_frag);
+    if (ctx.caps().depth_clamp) {
+        if (!as_before(1))
+            fs_bound_ = make_module(ctx.device(), geometry_bound_frag, sizeof geometry_bound_frag);
+        if (!as_before(2) && ctx.caps().fragment_stores_and_atomics)
+            fs_oit_bound_ = make_module(ctx.device(), geometry_oit_bound_frag, sizeof geometry_oit_bound_frag);
+        if (!as_before(4))
+            mv_fs_bound_ = make_module(ctx.device(), modvol_bound_frag, sizeof modvol_bound_frag);
+    }
+    if (!as_before(8))
+        mv_fs_flat_ = make_module(ctx.device(), modvol_flat_frag, sizeof modvol_flat_frag);
     // The offscreen target picks the same depth format; with a stencil, modifier volumes draw.
     stencil_ = format_has_stencil(pick_depth_format(ctx.physical_device())) && mv_vs_ && mv_fs_;
     if (!vs_ || !fs_) {
@@ -268,19 +334,21 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
     stages[0].pName = "main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = key.oit ? fs_oit_ : fs_;
+    const bool bounded = key.oit ? fs_oit_bound_ != VK_NULL_HANDLE : fs_bound_ != VK_NULL_HANDLE;
+    stages[1].module = key.oit ? (bounded ? fs_oit_bound_ : fs_oit_) : (bounded ? fs_bound_ : fs_);
     stages[1].pName = "main";
 
     VkVertexInputBindingDescription binding{};
     binding.binding = 0;
     binding.stride = static_cast<std::uint32_t>(kFloatsPerVertex * sizeof(float));
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-    const std::array<VkVertexInputAttributeDescription, 5> attributes{{
+    const std::array<VkVertexInputAttributeDescription, 6> attributes{{
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
         {1, 0, VK_FORMAT_R32G32_SFLOAT, 3 * sizeof(float)},
         {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 5 * sizeof(float)},
         {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 9 * sizeof(float)},
         {4, 0, VK_FORMAT_R32_SFLOAT, 13 * sizeof(float)},
+        {5, 0, VK_FORMAT_R32_SFLOAT, 14 * sizeof(float)},
     }};
     VkPipelineVertexInputStateCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -302,6 +370,7 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
     rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = cull_flags(key.cull_mode);
+    rs.depthClampEnable = ctx_->caps().depth_clamp ? VK_TRUE : VK_FALSE;  // a bound may lie outside 0 to 1
     rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth = 1.0f;
 
@@ -345,7 +414,9 @@ VkPipeline Renderer::pipeline_for(const PipelineKey& key) {
     if (key.oit) {
         // Append only (dreamcomp): no colour, no depth; the resolve tests depth and blends.
         blend = VkPipelineColorBlendAttachmentState{};
-        ds.depthTestEnable = VK_FALSE;
+        // With a bound, what is certainly hidden is not stored at all.
+        ds.depthTestEnable = bounded ? VK_TRUE : VK_FALSE;
+        ds.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
         ds.depthWriteEnable = VK_FALSE;
         ds.stencilTestEnable = VK_FALSE;
     }
@@ -441,6 +512,7 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
             if (f == 0 || f == 3)
                 table_fog = true;
         }
+    const float kNoBound = ctx_->caps().depth_clamp ? 1.0f : 0.0f;
     staging_.resize(frame.vertices.size() * kFloatsPerVertex);
     float* out = staging_.data();
     for (const Vertex& v : frame.vertices) {
@@ -452,8 +524,23 @@ void Renderer::draw(VkCommandBuffer cmd, const Frame& frame, const FrameGeometry
         unpack_colour(v.base, out + 5);
         unpack_colour(v.offset, out + 9);
         out[13] = table_fog ? fog_table_value(geometry.fog, v.z) : 0.0f;
+        out[14] = kNoBound;
         out += kFloatsPerVertex;
     }
+    if (fs_bound_ || fs_oit_bound_)
+        for (const auto& list : frame.lists)
+            for (const Polygon& p : list) {
+                float low = 1e30f, high = -1e30f;
+                const float* const from = staging_.data() + p.first * kFloatsPerVertex;
+                const float* const end = from + p.count * kFloatsPerVertex;
+                for (const float* v = from; v != end; v += kFloatsPerVertex) {
+                    low = v[2] < low ? v[2] : low;
+                    high = v[2] > high ? v[2] : high;
+                }
+                const DepthBound bound(low, high);
+                for (float* v = staging_.data() + p.first * kFloatsPerVertex; v != end; v += kFloatsPerVertex)
+                    v[14] = bound(v[2]);
+            }
     const VkDeviceSize bytes = staging_.size() * sizeof(float);
     // A ring of vertex buffers (dreamcomp): with renders pipelined, and with an interpolated
     // frame drawn beside each real one, the buffer a previous draw is still reading must not be
@@ -804,16 +891,18 @@ VkPipeline Renderer::modvol_pipeline(ModVol mode, std::uint32_t cull) {
     stages[0].pName = "main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = mv_fs_;
+    const bool tests_depth = mode == ModVol::Xor || mode == ModVol::Or;
+    stages[1].module = tests_depth ? (mv_fs_bound_ ? mv_fs_bound_ : mv_fs_) : (mv_fs_flat_ ? mv_fs_flat_ : mv_fs_);
     stages[1].pName = "main";
-    VkVertexInputBindingDescription binding{0, 3 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription attribute{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
+    VkVertexInputBindingDescription binding{0, 4 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
+    const VkVertexInputAttributeDescription attribute[2] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+                                                            {1, 0, VK_FORMAT_R32_SFLOAT, 3 * sizeof(float)}};
     VkPipelineVertexInputStateCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &binding;
-    vi.vertexAttributeDescriptionCount = 1;
-    vi.pVertexAttributeDescriptions = &attribute;
+    vi.vertexAttributeDescriptionCount = 2;
+    vi.pVertexAttributeDescriptions = attribute;
     VkPipelineInputAssemblyStateCreateInfo ia{};
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -825,6 +914,7 @@ VkPipeline Renderer::modvol_pipeline(ModVol mode, std::uint32_t cull) {
     rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = cull_flags(cull);
+    rs.depthClampEnable = ctx_->caps().depth_clamp ? VK_TRUE : VK_FALSE;
     rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms{};
@@ -869,7 +959,7 @@ VkPipeline Renderer::modvol_pipeline(ModVol mode, std::uint32_t cull) {
     }
     VkPipelineDepthStencilStateCreateInfo ds{};
     ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-    ds.depthTestEnable = (mode == ModVol::Xor || mode == ModVol::Or) ? VK_TRUE : VK_FALSE;
+    ds.depthTestEnable = tests_depth ? VK_TRUE : VK_FALSE;
     ds.depthWriteEnable = VK_FALSE;
     ds.depthCompareOp = VK_COMPARE_OP_GREATER;  // nearer is larger, as for the geometry
     ds.stencilTestEnable = VK_TRUE;
@@ -934,17 +1024,22 @@ void Renderer::draw_modifier_volumes(VkCommandBuffer cmd, const Frame& frame,
     const std::vector<ModifierTriangle>& mods = modvol_tris_;
     // Triangles, then the final quad as two more, all in one buffer: x, y in pixels, z = 1/w.
     const std::size_t tris = mods.size();
-    modvol_staging_.resize((tris + 2) * 9);
+    modvol_staging_.resize((tris + 2) * 12);
+    const float no_bound = ctx_->caps().depth_clamp ? 1.0f : 0.0f;
     float* out = modvol_staging_.data();
-    for (const ModifierTriangle& t : mods)
+    for (const ModifierTriangle& t : mods) {
+        const DepthBound bound(std::min({t.z[0], t.z[1], t.z[2]}), std::max({t.z[0], t.z[1], t.z[2]}));
         for (unsigned i = 0; i < 3; ++i) {
             *out++ = t.x[i];
             *out++ = t.y[i];
             *out++ = t.z[i];
+            *out++ = mv_fs_bound_ ? bound(t.z[i]) : no_bound;
         }
+    }
     const float l = geometry.left, t = geometry.top;
     const float r = geometry.left + geometry.width, b = geometry.top + geometry.height;
-    const float quad[18] = {l, t, 1, r, t, 1, l, b, 1, r, t, 1, r, b, 1, l, b, 1};
+    const float o = no_bound;
+    const float quad[24] = {l, t, 1, o, r, t, 1, o, l, b, 1, o, r, t, 1, o, r, b, 1, o, l, b, 1, o};
     std::copy(std::begin(quad), std::end(quad), out);
     HostBuffer& buf = modvol_ring_[modvol_next_];
     modvol_next_ = (modvol_next_ + 1) % kModvolRing;
@@ -1131,6 +1226,11 @@ void Renderer::destroy() {
         vkDestroyShaderModule(ctx_->device(), fs_, nullptr);
         fs_ = VK_NULL_HANDLE;
     }
+    for (VkShaderModule* m : {&fs_bound_, &fs_oit_bound_, &mv_fs_bound_, &mv_fs_flat_})
+        if (*m) {
+            vkDestroyShaderModule(ctx_->device(), *m, nullptr);
+            *m = VK_NULL_HANDLE;
+        }
     if (fs_oit_) {
         vkDestroyShaderModule(ctx_->device(), fs_oit_, nullptr);
         fs_oit_ = VK_NULL_HANDLE;

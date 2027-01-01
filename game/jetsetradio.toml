@@ -151,6 +151,7 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
 0x8C0B34D0 = "draw_pass@entry"
 0x8C0FD67C = "draw_over@entry"  # the call after it: in a stage the pass itself never reaches an exit hook
 0x8C0B3018 = "update_pass@entry"
+0x8C0B41E4 = "solids_pass@entry"  # Photo Mode: how long the lists of solid things are; empty again when the step is drawn
 # Draw tags for `smooth60` (2026-12-22): the task being drawn, from the matrix push / pop around its
 # draw function, and the four library functions that draw one model (model in r4).
 0x8C27A558 = "draw_push@entry"
@@ -177,6 +178,8 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
 0x8C28AF84 = "pack_there@entry"  # vibration with a second memory card in socket 2
 0x8C02D604 = "voice_message@entry"  # City Explore: no police radio
 0x8C05E0CC = "drop_district@entry"  # City Explore: a district's textures stay
+0x8C0CA9F8 = "stage_loading@entry"  # City Explore: the district of our starting place loads with the stage
+0x8C0C32F8 = "zone_district@entry"  # the final area has no zones: no read before an empty table
 0x8C221AE0 = "texture_room@entry"  # City Explore: textures behind the console's video memory
 0x8C229628 = "texture_free@entry"
 0x8C035174 = "opening_map"  # City Explore: the map a Jet Tech stage begins with, closed
@@ -187,4 +190,9 @@ extra = [0x0C014278,  # iteration 1: called 1 time (from itself, i.e. reached th
 0x8C0C32C8 = "model_distance@entry"  # City Explore: always the detailed model
 0x8C0C2BF4 = "zone_tests@entry"  # City Explore: the zone lists back as the game has them
 0x8C0FDDA4 = "city_tint@entry"  # Grind City: the tint in the wrong list (see the hook)
+# The graffiti chosen from the memory card is remembered (docs/GAME-INTERNALS.md "The player's own graffiti").
+0x8C095844 = "graffiti_chosen@entry"
+0x8C095370 = "graffiti_textures@entry"
+0x8C02CB4C = "save_unscramble@entry"
+0x8C02BFC0 = "save_scrambled@entry"  # the call after the scrambling: that one's own exit gets lost (an interrupt)
 0x8C03E4B8 = "nearest_spot@entry"  # stage 4: an endless loop (see the hook)

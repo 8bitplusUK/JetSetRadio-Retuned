@@ -34,10 +34,18 @@ private:
     bool dirty_ = false;
 };
 
-// The setting `smooth60` asks for pictures between the game's own: `true`, or `redraw` (PortInfo::redraw60).
-inline bool smooth60_on(const Settings& s) {
-    return s.get_bool("smooth60", false) || s.get("smooth60") == "redraw";
+// What the setting `smooth60` means: "false" (the game's own pictures only), "true" (blended ones between them) or
+// "redraw" (drawn by the game where it can, PortInfo::redraw60). A port with redraw60 offers false and redraw, and
+// redraw is what it gets without a choice, or with the `true` of older versions; `blend` still forces "true", for tests.
+template <class S>
+std::string frame_rate(const S& s, bool redraw60) {
+    const std::string v = s.get("smooth60", "");
+    if (redraw60)
+        return v == "blend" ? "true" : v == "false" || v == "0" || v == "off" || v == "no" ? "false" : "redraw";
+    return s.get_bool("smooth60", false) || v == "redraw" || v == "blend" ? "true" : "false";
 }
+template <class S>
+bool smooth60_on(const S& s, bool redraw60) { return frame_rate(s, redraw60) != "false"; }
 
 // The platform config directory for `port_id` (created on demand by save()).
 std::filesystem::path default_config_dir(const std::string& port_id);

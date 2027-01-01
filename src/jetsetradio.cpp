@@ -2,6 +2,7 @@
 #include "dream/runtime/maple/maple.h"
 #include "graffiti.h"
 #include "halfway.h"
+#include "photo.h"
 #include "explore_sign.h"
 #include "radio_colours.h"
 #include "dreamcomp/hook.h"
@@ -49,6 +50,9 @@ void fn_0c27a400(dream::sh4::Ctx& c, dream::Memory& m);
 void fn_0c27a558(dream::sh4::Ctx& c, dream::Memory& m);
 void fn_0c27a08c(dream::sh4::Ctx& c, dream::Memory& m);
 void fn_0c044874(dream::sh4::Ctx& c, dream::Memory& m);
+void fn_0c095718(dream::sh4::Ctx& c, dream::Memory& m);  // releases the graffiti textures in r4
+void fn_0c05b2ec(dream::sh4::Ctx& c, dream::Memory& m);  // points for a "Turn"
+void fn_0c08e818(dream::sh4::Ctx& c, dream::Memory& m);  // a mission that asks for a switch: done
 void fn_0c0b34d0(dream::sh4::Ctx& c, dream::Memory& m);  // the draw pass
 void fn_0c0ef47c(dream::sh4::Ctx& c, dream::Memory& m);
 void fn_0c0b3d9c(dream::sh4::Ctx& c, dream::Memory& m);
@@ -146,6 +150,8 @@ void log_tasks(dream::System& sys, std::uint64_t vblank) {
     }
 }
 
+constexpr std::uint32_t kPlayerInput = 0x18u, kPlayerAnim = 0x78u, kPlayerStats = 0x88u;
+constexpr std::uint32_t kAnimRows = 0x8C10C0C8u, kPlayerPosed = 0x600u, kPlayerFade = 0x5B8u;
 // JSR_PATH_LOG=1: the player's place at every vblank, to the bit, as work/tools-path/flycast.lua logs
 // it in Flycast: the title sequence replays recorded input, so the two must be the same.
 void log_path(dream::Memory& m, std::uint64_t vblank) {
@@ -156,6 +162,14 @@ void log_path(dream::Memory& m, std::uint64_t vblank) {
                     static_cast<unsigned long long>(vblank), p, m.read32(p + 0xB8), m.read32(p + 0xBC),
                     m.read32(p + 0xC0), m.read32(p + 0x80), m.read32(0x8C2E612C), m.read32(0x8C2E6130),
                     m.read32(0x8C105300));
+    // JSR_PLAYER_LOG=1: what the player does, for work on the moves (docs/GAME-INTERNALS.md "Skating backwards").
+    static const bool moves = std::getenv("JSR_PLAYER_LOG") != nullptr;
+    if (const std::uint32_t q = moves ? m.read32(kTasks + 4u * 0x6Au) : 0u)
+        std::printf("m %llu %08x step %08x state %x anim %u posed %u back %u chain %u speed %.3f rail %.3f head %x frame %.2f mix %.2f in %08x\n",
+                    static_cast<unsigned long long>(vblank), q, m.read32(q + 0x6C), m.read32(q + 0x80), m.read32(q + kPlayerAnim),
+                    m.read32(q + kPlayerPosed), m.read32(q + 0x1DC), m.read32(q + 0x3D0), dreamcomp::read_f32(m, q + 0xE4), dreamcomp::read_f32(m, q + 0xDC),
+                    m.read32(q + 0x168) & 0xFFFFu, dreamcomp::read_f32(m, q + 0x5AC), dreamcomp::read_f32(m, q + kPlayerFade),
+                    m.read32(m.read32(q + kPlayerInput) + 0x6C));
     // JSR_PLAYER_WAY=file (tests): the player is put where the file says, by vblanks since rivals appeared.
     static const auto way = [] {
         std::map<std::uint64_t, std::array<std::uint32_t, 3>> w;
@@ -257,6 +271,8 @@ std::uint32_t g_slot_end = 0;
 
 void close_model(dream::Memory& m, bool drawn = true);
 
+void (*g_on_label)(dream::Memory&) = nullptr;  // tests: a label was given
+
 void set_object(dream::Memory& m, std::uint32_t object) {
     close_model(m);
     auto& tags = dream::pvr::draw_tags();
@@ -268,6 +284,7 @@ void set_object(dream::Memory& m, std::uint32_t object) {
         g_object_draw = tags.begin(object);
     else
         tags.end(g_object_draw = 0);
+    if (g_on_label) g_on_label(m);
 }
 
 // The model functions of the library take the model in r4 (+0 vertex chunks, +4 strip chunks). They
@@ -284,6 +301,7 @@ bool tag_model(const dream::sh4::Ctx& c, dream::Memory& m, std::uint32_t stride,
         g_slot_place = at;
         g_model = c.r[4];
         g_model_draw = tags.begin(tag_mix(g_object, g_model), /*projected=*/true);
+        if (g_on_label) g_on_label(m);
     }
     return false;
 }
@@ -595,13 +613,11 @@ CameraStick g_cam;
 // character's own top speed there, with another of the game's six grind stances and a spray of its
 // own grind spark. The game reads A, B, L and R in play, never X.
 constexpr std::uint32_t kPads = 0x8C2E616Cu, kPadX = 0x400u;  // 12 bytes a port: buttons held
-constexpr std::uint32_t kPlayerInput = 0x18u, kPlayerAnim = 0x78u, kPlayerStats = 0x88u;
 constexpr std::uint32_t kPlayerVelocity = 0xD0u, kPlayerSpeed = 0xDCu, kPlayerStance = 0x1E4u;
 constexpr std::uint32_t kPlayerSkates = 0x768u;  // left, right: x y z
 constexpr std::uint32_t kStanceAnims = 0x8C10E260u;
 // The pose step mixes a new animation in: weight at +0x5B8, raised each step by the rate in the
 // animation's row (64 bytes, the second half when the player's +0x1DC is set).
-constexpr std::uint32_t kAnimRows = 0x8C10C0C8u, kPlayerPosed = 0x600u, kPlayerFade = 0x5B8u;
 
 struct GrindBoost {
     bool on = false;
@@ -688,12 +704,25 @@ struct GrindBoost {
         input = object;
         fed = vblank;
     }
+    bool plays(dream::Memory& m, std::uint32_t p) const {  // the pad feeds this player now
+        return fed && vblank - fed <= 4 && m.read32(p + kPlayerInput) == input;
+    }
+    // Another of the six stances on a rail, faded in.
+    void restance(dream::Memory& m, std::uint32_t p) {
+        const std::uint32_t stance =
+            (m.read32(p + kPlayerStance) + 1u + std::min(4u, static_cast<std::uint32_t>(random() * 5.0f))) % 6u;
+        m.write32(p + kPlayerStance, stance);
+        m.write32(p + kPlayerAnim, m.read32(kStanceAnims + 4u * stance));
+        fade_of = p;
+        fade_anim = m.read32(p + kPlayerAnim);
+        fade = 0;
+    }
     void after_speed(dream::Memory& m) {
         using dreamcomp::read_f32;
         const std::uint32_t p = std::exchange(player, 0u);
         if (!on || !p)
             return;
-        const bool live = fed && vblank - fed <= 4 && m.read32(p + kPlayerInput) == input;
+        const bool live = plays(m, p);
         const bool press = (live && std::exchange(pressed, false)) || test_press();
         const float speed = read_f32(m, p + kPlayerSpeed);
         static const bool log = std::getenv("JSR_BOOST_LOG") != nullptr;
@@ -706,13 +735,7 @@ struct GrindBoost {
             return;
         dreamcomp::write_f32(m, p + kPlayerSpeed,
                              std::copysign(std::min(std::fabs(speed) * 1.2f, top), speed));
-        const std::uint32_t stance =
-            (m.read32(p + kPlayerStance) + 1u + std::min(4u, static_cast<std::uint32_t>(random() * 5.0f))) % 6u;
-        m.write32(p + kPlayerStance, stance);
-        m.write32(p + kPlayerAnim, m.read32(kStanceAnims + 4u * stance));
-        fade_of = p;
-        fade_anim = m.read32(p + kPlayerAnim);
-        fade = 0;
+        restance(m, p);
         spray(m, p);
     }
     void spray(dream::Memory& m, std::uint32_t p) {
@@ -791,6 +814,94 @@ struct GrindBoost {
 };
 GrindBoost g_boost;
 
+bool exploring();
+
+// Y turns the character round, to skate or grind backwards or forwards again (owner, 2026-12-30). On the ground it is
+// the game's own switch, which otherwise takes the stick back and forward at the right moment; on a rail the game has
+// none. docs/GAME-INTERNALS.md "Skating backwards".
+struct QuickSwitch {
+    static constexpr std::uint32_t kPadY = 0x200u, kGroundStep = 0x8C06BD94u, kRailStep = 0x8C020AF4u;
+    static constexpr std::uint32_t kStep = 0x6Cu, kState = 0x80u, kBack = 0x1DCu;
+    static constexpr std::uint32_t kBraking = 0x210u, kPushed = 0x214u, kBrakeNew = 0x218u, kLocked = 0x228u;
+    bool on = true, held = false;
+    std::uint64_t pressed = 0;  // when; 0: no press waiting
+    std::uint64_t railed = 0;   // the last switch on a rail
+    std::uint64_t paid = 0;     // and the last one there that gave points
+
+    void pad(dream::Memory& m, std::uint32_t object) {
+        if (m.read32(object + 0x88u) != 0)
+            return;
+        const bool now = (m.read32(kPads) & kPadY) != 0;
+        if (now && !std::exchange(held, now))
+            pressed = g_boost.vblank;
+        held = now;
+    }
+    // One of the game's own functions of the player (r4), from inside a hook at a function's entry. Called plainly, an
+    // interrupt or a task it makes can drop the host's frames, and with them the rest of the hook.
+    static void call(dream::sh4::Ctx& c, dream::Memory& m, dream::sh4::GuestFn fn) {
+        const auto r = std::to_array(c.r);
+        const auto pr = c.pr;
+        const auto next = std::exchange(c.next_event, ~decltype(c.next_event){0});
+        dream::sh4::run_guest(c, m, fn);
+        c.next_event = next, c.pr = pr;
+        std::copy(std::begin(r), std::end(r), std::begin(c.r));
+    }
+    // The step has chosen the animation, the pose comes next.
+    void step(dream::sh4::Ctx& c, dream::Memory& m, std::uint32_t p) {
+        // JSR_SWITCH_AT=F,F,...: presses at these vblanks, in demos too; for tests.
+        static const std::vector<std::uint64_t> at = [] {
+            std::vector<std::uint64_t> v;
+            for (const char* e = std::getenv("JSR_SWITCH_AT"); e && *e;) {
+                char* end = nullptr;
+                v.push_back(std::strtoull(e, &end, 10));
+                e = *end == ',' ? end + 1 : end;
+            }
+            return v;
+        }();
+        const bool test = !at.empty() && p == m.read32(kTasks + 4u * 0x6Au);
+        if (test && std::any_of(at.begin(), at.end(), [](std::uint64_t t) { return t / 2 == g_boost.vblank / 2; }))
+            pressed = g_boost.vblank;
+        if (!pressed || !(test || g_boost.plays(m, p)))
+            return;
+        if (!on || exploring() || g_boost.vblank - pressed > 12) {  // six steps to become possible, as before a landing
+            pressed = 0;
+            return;
+        }
+        const std::uint32_t state = m.read32(p + kState), step = m.read32(p + kStep), anim = m.read32(p + kPlayerAnim);
+        if (state == 4 && step == kRailStep) {
+            if (g_boost.vblank - railed < 20)  // the turn before is still being faded in
+                return;
+            railed = g_boost.vblank;
+            m.write32(p + kBack, m.read32(p + kBack) ? 0u : 1u);
+            g_boost.restance(m, p);
+            // The points of the turn on the ground, and no more often than there (it takes 34 vblanks). The call also
+            // clears the way ridden towards the next points for grinding: put back.
+            if (g_boost.vblank - paid >= 34) {
+                paid = g_boost.vblank;
+                const std::uint32_t ridden = m.read32(p + 0x3D4u);
+                call(c, m, &dream::gen::fn_0c05b2ec);
+                m.write32(p + 0x3D4u, ridden);
+            }
+        } else if (state == 0 && step == kGroundStep && m.read32(p + kLocked) == 0 &&
+                   (anim == 4 || (anim >= 6 && anim <= 8) || anim == 12 || anim == 14) &&
+                   dreamcomp::read_f32(m, p + kPlayerSpeed) > 0.0f) {
+            // What 0x8C06C1C4 to 0x8C06C228 does.
+            m.write32(p + kBraking, 0);
+            m.write32(p + kBrakeNew, 0);
+            m.write32(p + kPushed, 1);
+            call(c, m, &dream::gen::fn_0c08e818);
+            m.write32(p + kPlayerAnim, 15);
+            m.write32(p + 0x3D8u, 3);  // its points, three steps on
+            m.write32(p + kLocked, 1);
+            m.write32(p + 0x894u, 14);
+        } else {
+            return;
+        }
+        pressed = 0;
+    }
+};
+QuickSwitch g_switch;
+
 // Redraw 60 (smooth60 = redraw): see DrawKeep. JSR_REDRAW_TEST, for tests, comes before the setting.
 const int g_redraw_env = std::getenv("JSR_REDRAW_TEST") ? std::atoi(std::getenv("JSR_REDRAW_TEST")) : 0;
 int g_redraw_test = g_redraw_env;
@@ -798,7 +909,6 @@ const float g_redraw_t = std::getenv("JSR_REDRAW_T") ? static_cast<float>(std::a
 Halfway g_halfway;
 std::map<std::string, unsigned> g_redraw_not;  // pictures without one between, by reason
 std::uint32_t g_draw_task = 0;                 // being drawn
-bool exploring();
 struct RedrawReport {
     ~RedrawReport() {
         if (g_redraw_not.empty()) return;
@@ -968,12 +1078,14 @@ void camera_settings(dream::System& sys, dreamcomp::Settings& s) {
     fresh_settings(s);
     trigger_pull(sys.memory, s.get("trigger_pull", "original") == "short");
     ++g_cam.vblank;
-    redraw_switch(dreamcomp::smooth60_on(s), s.get("smooth60", "") == "redraw");
+    const std::string rate = dreamcomp::frame_rate(s, true);
+    redraw_switch(rate != "false", rate == "redraw");
     g_boost.vblank = g_cam.vblank;
     log_tasks(sys, g_cam.vblank);
     log_path(sys.memory, g_cam.vblank);
     explore_vblank(sys);
     g_boost.on = s.get_bool("grind_boost", false);
+    g_switch.on = s.get_bool("quick_switch", true);
     g_outlines.thickness = std::clamp(static_cast<float>(std::atof(s.get("outline", "1").c_str())), 1.0f, 4.0f);
     // JSR_CAMERA_DEMO=1: the stick also works in demos, which grind; for tests.
     static const bool demo = std::getenv("JSR_CAMERA_DEMO") != nullptr;
@@ -1167,11 +1279,12 @@ const dreamcomp::PortInfo kInfo = [] {
                  "While grinding, press <b>X</b> to go a fifth faster, with a spray of sparks and a "
                  "new stance. Press it again and again until you reach your top grinding speed. Rails "
                  "that climb still slow you down."},
-                {"radio_colour", "Colourful radio",
-                 "Paints the garage's music player, which the original game shows in grey. A change shows "
-                 "the next time you open it.", true}};
-    p.repaints = {{1024, 1024, 0x5DB958A2BFC884C1ull, &paint_radio, "radio_colour"},
-                  {128, 128, 0x721F808DFCB171E1ull, &paint_radio_dial, "radio_colour"}};
+                {"quick_switch", "Reverse skating (Y)",
+                 "Press <b>Y</b> to turn round and skate backwards, and again to face forwards. It works while "
+                 "skating and while grinding. The original move, the stick back and quickly forward, always works.", true}};
+    // The garage's music player in colour; the original's is grey.
+    p.repaints = {{1024, 1024, 0x5DB958A2BFC884C1ull, &paint_radio, nullptr, true},
+                  {128, 128, 0x721F808DFCB171E1ull, &paint_radio_dial, nullptr, true}};
     // The garage's INTERNET sign, which opens City Explore: one pair of pictures per language.
     for (const std::uint64_t hash : {0x63AC69B28A556D63ull, 0xEA78F6798BB70075ull, 0x09E4E3A2122E58C4ull, 0xEA7210C9678E409Bull})
         p.repaints.push_back({256, 256, hash, &paint_sign_white, nullptr, true, "4444"});
@@ -1179,6 +1292,7 @@ const dreamcomp::PortInfo kInfo = [] {
         p.repaints.push_back({512, 512, hash, &paint_sign_blue, nullptr, true, "4444"});
     p.languages = {{"english", "English"}, {"german", "Deutsch"}, {"french", "Fran\xC3\xA7" "ais"}, {"spanish", "Espa\xC3\xB1ol"}};
     p.pictures = &graffiti_import();
+    p.photo_mode = true;
     p.default_settings = "fps=60;aspect=16:9";
     return p;
 }();
@@ -1270,6 +1384,7 @@ DC_HOOK_ENTRY(live_pad) {
     if (m.read32(c.r[4] + 0x88u) == 0)
         g_cam.live = g_cam.vblank;
     g_boost.pad(m, c.r[4]);
+    g_switch.pad(m, c.r[4]);
     return false;
 }
 
@@ -1279,6 +1394,7 @@ DC_HOOK_ENTRY(grind_speed) {
 }
 DC_HOOK_EXIT(grind_speed) { g_boost.after_speed(m); }
 DC_HOOK_ENTRY(player_pose) {
+    g_switch.step(c, m, c.r[4]);
     g_boost.pose_begin(m, c.r[4]);
     return false;
 }
@@ -1482,7 +1598,7 @@ static void explore_start(dream::sh4::Ctx& c, dream::Memory& m) {
     } else if (g_explore.go == Go::Files) {
         dream::gen::fn_0c0f0108(c, m);
         g_explore = {};
-        g_explore.active = true;
+        g_explore.active = std::getenv("JSR_STAGE_PLAY") == nullptr;  // tests: with JSR_EXPLORE, play it instead
         g_explore.stage = a.stage;
         g_explore.mission = a.mission;
         g_explore.go = Go::Leave;
@@ -1644,6 +1760,20 @@ static void end_unwanted(dream::sh4::Ctx& c, dream::Memory& m) {
 constexpr std::uint32_t kZone = 0x8C2E4694u, kZoneCount = 0x8C2E468Cu, kZoneLists = 0x8C2E4698u;
 constexpr std::uint32_t kAllZones = 0x8C00F800u;  // the list with every zone: memory nothing uses
 static struct { std::uint32_t at = 0, was = 0; } g_zone_list;  // the entry changed while drawing
+
+// The district a zone belongs to: *(table + 4 * zone). The final area is one piece, with no table (0) and zone -1, and the
+// game still asks at every step, so it reads 0xFFFFFFFC, where the console has nothing. The answer stays the 0 it has been
+// here so far (nothing uses it in that area); without the read, the count of bad reads shows real faults only.
+DC_HOOK_ENTRY(zone_district) {
+    if (m.read32(0x8C2E46A8u) != 0u || m.read32(kZone) != ~0u) return false;
+    if (c.cycles >= c.next_event) {  // as at the start of every translated routine
+        c.pc = 0x0C0C32F8u;
+        dream::sh4::deliver_irq(c, m);
+    }
+    c.r[0] = c.r[2] = 0u;
+    c.cycles += 7;  // as the routine: the timing stays the same to the cycle
+    return true;
+}
 
 static bool g_city_split = false;  // the drawing lists have room for it (split_lists)
 static std::uint32_t g_more_zones = 0;  // beyond the zone's own list: as many as fit
@@ -1822,7 +1952,7 @@ DC_HOOK_ENTRY(model_distance) {
 // (Making the spot think that the game stands still hides it too, but the vblank interrupt reads that word:
 // a press of Start was lost now and then.)
 DC_HOOK_ENTRY(arrow_draw) {
-    if (dream::ExtraPass::get().running()) c.fr[4] += g_halfway.walk(g_draw_task);  // animation frame of a pedestrian
+    if (g_redraw_test >= 3) g_halfway.frame(c, m, g_draw_task, dream::ExtraPass::get().running());
     return g_explore.active && (c.pr & 0xFFFFFFu) == 0x03EC34u;
 }
 // Ends the stage by state 11, for an exit gate or an exit in the stage's own script.
@@ -1842,6 +1972,21 @@ DC_HOOK_ENTRY(pack_there) {
     if (c.r[4] != 2 || !dream::maple::CardWithPack::plugged) return false;
     c.r[0] = 1;
     return true;
+}
+static CardGraffiti g_graffiti;
+DC_HOOK_ENTRY(graffiti_chosen) { g_graffiti.chosen(m, c.r[4]); return false; }
+DC_HOOK_ENTRY(graffiti_textures) {
+    if (const std::uint32_t put = g_graffiti.textures(m, c.r[4])) {
+        const std::uint32_t mask = std::exchange(c.r[4], put);
+        QuickSwitch::call(c, m, &dream::gen::fn_0c095718);  // the game's own release, as before every new choice
+        c.r[4] = mask;
+    }
+    return false;
+}
+DC_HOOK_ENTRY(save_unscramble) { g_graffiti.loading(m, c.r[4]); return false; }
+DC_HOOK_ENTRY(save_scrambled) {
+    if (c.r[5] == 0x8CFC0000u && c.r[6] == 0x3F0u) g_graffiti.saving(m);
+    return false;
 }
 DC_HOOK_ENTRY(voice_message) {
     if (!g_explore.active) return false;
@@ -1912,6 +2057,23 @@ static void load_districts(dream::sh4::Ctx& c, dream::Memory& m) {
                         static_cast<unsigned long long>(g_cam.vblank));
             return;
         }
+}
+
+// The stage loads with the district of the mission's own starting place. In Benten ours is in the other one: on arrival
+// half the city was missing under "Now Loading", and everything waited for it (0x8C05E1C4 holds the game while the district
+// the player is in is not there). So the loading screen, whose step 12 waits for that load, does ours as well.
+constexpr std::uint32_t kStartDistrict[3] = {~0u, ~0u, 0u};  // by stage; none: the game's own is right
+DC_HOOK_ENTRY(stage_loading) {
+    constexpr std::uint32_t kStates = 0x8C2C6B40u, kLoader = 0x8C1B4F18u;
+    static const bool off = std::getenv("JSR_OWN_DISTRICTS") != nullptr;  // tests
+    if (off || !g_explore.active || g_explore.stage > 2u || m.read32(c.r[4] + 0x6Cu) != 12u || task(m, m.read32(kLoader)))
+        return false;
+    const std::uint32_t slot = kStartDistrict[g_explore.stage];
+    if (slot > 5u || m.read32(kStates + 4u * slot) != 0u) return false;
+    c.r[5] = slot;  // r4: this task, as in the game's own call
+    dream::gen::fn_0c05e004(c, m);
+    std::printf("explore: district %u loads with the stage at %llu\n", slot, static_cast<unsigned long long>(g_cam.vblank));
+    return true;
 }
 
 // The game drops a district's textures as the player goes through certain gates (its step functions there).
@@ -2121,8 +2283,9 @@ static void timed_model(dream::sh4::Ctx& c) {
 // No room for another model in one of the lists: it is left out of this picture. The game does not look: it would
 // write on, over the next list and, behind the last, over its own data (textures, then a crash). The shares
 // follow within four vblanks.
+static bool g_photo_draw = false;  // Photo Mode's camera may see more than the game's own
 static bool lists_full(dream::Memory& m) {
-    if (!g_city_split && !g_explore.active) return false;
+    if (!g_city_split && !g_explore.active && !g_photo_draw) return false;
     for (int l = 0; l < 4; ++l) {
         const std::uint32_t used = m.read32(kListNow[l]) - g_split.at[l];
         if (used < 0x400000u && used + kModelRoom[l] > g_split.size[l]) return true;
@@ -2177,9 +2340,237 @@ struct DrawKeep {
         g_left_out = left_out, g_more_zones = more_zones, g_model_stack = model_stack;
     }
 };
+// The pieces of an extra pass, for showing it: the see-through list went to the graphics hardware while drawing, the
+// others are in memory.
+static void collect_picture(dream::Memory& m, dream::ExtraPass& extra) {
+    extra.add_list(extra.list.stream, extra.list.tags);
+    const auto& tags = dream::pvr::draw_tags();
+    for (int l = 0; l < 4; ++l) {
+        const std::uint32_t now = m.read32(kListNow[l]), at = g_split.at[l];
+        std::vector<std::uint32_t> words, labels;
+        if (now > at && now - at < 0x400000u) words.resize((now - at) / 4u);
+        for (std::uint32_t w = 0; w < words.size(); ++w) words[w] = m.read32(at + 4u * w);
+        if (tags.enabled)
+            for (std::uint32_t a = at; a < at + 4u * words.size(); a += 32u) labels.push_back(tags.at(a));
+        extra.add_list(words, labels);
+    }
+}
+
+// JSR_REDRAW_LEFT=1 (with JSR_REDRAW_TEST=3): what does the halfway picture not move? The scene is drawn once with
+// everything moved all the way back and once as it is; the first should be the second of the step before. The report
+// sorts what differs by the routine that draws it.
+struct LeftOver {
+    struct Vertex {
+        float x, y, z;
+        std::uint32_t rest[5];
+    };
+    struct Part {
+        std::vector<Vertex> vertices;
+        std::uint32_t task = 0;
+    };
+    using Scene = std::map<std::uint64_t, Part>;  // by the task's place and list
+    struct Sum {
+        std::uint64_t seen = 0, moved = 0, coloured = 0, other = 0, drawn_only_once = 0;
+        double by = 0, most = 0, size = 0;
+        std::uint64_t at = 0;
+        float x = 0, y = 0;
+        std::set<std::uint32_t> tasks;
+        std::uint64_t seen_colour = 0, slid = 0;  // a step of 8 of 255 or more; the texture by 1/64 or more
+        double tint = 0, slide = 0;
+    };
+    const bool on = std::getenv("JSR_REDRAW_LEFT") != nullptr;
+    std::map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> owner;  // label -> task, its draw routine
+    std::map<std::uint32_t, std::uint32_t> draw_of;                          // task -> routine
+    Scene last;
+    std::uint64_t last_at = 0, steps = 0;
+    std::map<std::uint32_t, Sum> sums;
+    // Words of a task that change from step to step, by its draw routine and place: a number or an angle that counts on.
+    struct Field {
+        std::uint64_t seen = 0, floats = 0, ints = 0;
+        double by = 0, least = 1e30, most = 0;
+        std::string sample;
+    };
+    std::map<std::pair<std::uint32_t, std::uint32_t>, Field> fields;
+    std::map<std::uint32_t, std::array<std::uint32_t, 128>> words;
+    void look(dream::Memory& m) {
+        std::map<std::uint32_t, std::array<std::uint32_t, 128>> now;
+        for (std::uint32_t id = 0; id < 2566u; ++id) {
+            const std::uint32_t t = m.read32(0x8C2E89B4u + 4u * id);
+            if ((t & 0x1F000003u) != 0x0C000000u || !m.read32(t + 0x14u)) continue;
+            auto& w = now[t];
+            for (std::uint32_t i = 0; i < 128u; ++i) w[i] = m.read32(t + 4u * i);
+            const auto was = words.find(t);
+            if (was == words.end() || was->second[5] != w[5] || was->second[1] != w[1]) continue;
+            for (std::uint32_t i = 0x6Cu / 4u; i < 128u; ++i) {
+                const std::uint32_t a = was->second[i], b = w[i];
+                if (a == b) continue;
+                Field& f = fields[{w[5], 4u * i}];
+                ++f.seen;
+                const float x = std::bit_cast<float>(a), y = std::bit_cast<float>(b);
+                const auto fine = [](float v) { return v == 0.0f || (std::fabs(v) > 1e-4f && std::fabs(v) < 1e5f); };
+                const bool is_float = fine(x) && fine(y);
+                ++(is_float ? f.floats : f.ints);
+                const double d = is_float ? std::fabs(y - x) : std::fabs(static_cast<double>(static_cast<std::int32_t>(b - a)));
+                f.by += d, f.least = std::min(f.least, d), f.most = std::max(f.most, d);
+                if (f.seen % 40u == 3u && f.sample.size() < 90u) {
+                    char t2[48];
+                    is_float ? std::snprintf(t2, sizeof t2, " %.2f>%.2f", x, y) : std::snprintf(t2, sizeof t2, " %x>%x", a, b);
+                    f.sample += t2;
+                }
+            }
+        }
+        words = std::move(now);
+    }
+
+    void label(dream::Memory& m) {
+        if (!on || !dream::ExtraPass::get().running()) return;
+        const auto& tags = dream::pvr::draw_tags();
+        if (tags.current) owner[tags.current] = {g_draw_task, m.read32(g_draw_task + 0x14u)};
+    }
+    Scene take(const dream::ExtraPass& e) {
+        Scene scene;
+        for (std::size_t i = 0; i < e.picture_labels.size() && 8 * i + 8 <= e.picture_words.size(); ++i) {
+            const std::uint32_t* w = &e.picture_words[8 * i];
+            if (w[0] >> 29 != 7u) continue;
+            const auto o = owner.find(e.picture_labels[i]);
+            const std::uint32_t task = o == owner.end() ? 0u : o->second.first;
+            Part& p = scene[task];
+            p.task = task;
+            draw_of[task] = o == owner.end() ? 0u : o->second.second;
+            p.vertices.push_back({std::bit_cast<float>(w[1]), std::bit_cast<float>(w[2]), std::bit_cast<float>(w[3]), {w[4], w[5], w[6], w[7], w[0]}});
+        }
+        return scene;
+    }
+    void compare(const Scene& back, std::uint64_t now) {
+        if (now - last_at > 4u) return;
+        ++steps;
+        for (const auto& [task, p] : back) {
+            Sum& s = sums[draw_of[task]];
+            ++s.seen;
+            s.tasks.insert(task);
+            const auto was = last.find(task);
+            if (was == last.end() || was->second.vertices.size() != p.vertices.size()) {
+                ++s.other;
+                continue;
+            }
+            double by = 0;
+            unsigned n_moved = 0, tinted = 0;
+            float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+            for (std::size_t i = 0; i < p.vertices.size(); ++i) {
+                const Vertex &a = p.vertices[i], &b = was->second.vertices[i];
+                if (!(a.x > -200 && a.x < 900 && a.y > -200 && a.y < 700)) continue;
+                const float d = std::hypot(a.x - b.x, a.y - b.y);
+                if (d > 0.3f && d < 400.0f) by += d, ++n_moved;
+                if (!std::equal(a.rest, a.rest + 5, b.rest)) ++tinted;
+                lo[0] = std::min(lo[0], a.x), hi[0] = std::max(hi[0], a.x), lo[1] = std::min(lo[1], a.y), hi[1] = std::max(hi[1], a.y);
+            }
+            if (n_moved) {
+                ++s.moved;
+                s.by += by / n_moved;
+                s.size += std::hypot(hi[0] - lo[0], hi[1] - lo[1]);
+                if (by / n_moved > s.most) s.most = by / n_moved, s.at = now, s.x = (lo[0] + hi[0]) / 2, s.y = (lo[1] + hi[1]) / 2;
+            } else if (tinted)
+                ++s.coloured;
+            int tint = 0;
+            float slide = 0;
+            for (std::size_t i = 0; i < p.vertices.size(); ++i) {
+                const Vertex &a = p.vertices[i], &b = was->second.vertices[i];
+                if (!(a.x > -20 && a.x < 660 && a.y > -20 && a.y < 500) || !(a.z > 0)) continue;
+                for (int k = 0; k < 32; k += 8) tint = std::max(tint, std::abs(static_cast<int>(a.rest[2] >> k & 255u) - static_cast<int>(b.rest[2] >> k & 255u)));
+                if (const float u = std::fabs(std::bit_cast<float>(a.rest[0]) - std::bit_cast<float>(b.rest[0])) + std::fabs(std::bit_cast<float>(a.rest[1]) - std::bit_cast<float>(b.rest[1])); u < 4.0f)
+                    slide = std::max(slide, u);
+            }
+            if (tint >= 8) ++s.seen_colour, s.tint += tint;
+            if (slide >= 1.0f / 64) ++s.slid, s.slide += slide;
+        }
+    }
+    ~LeftOver() {
+        if (!on) return;
+        std::printf("left: %llu steps compared; routine: things seen, moved (pixels of 640x480 a step: mean, most at vblank, place), size, colours or texture only, other count\n",
+                    static_cast<unsigned long long>(steps));
+        for (const auto& [draw, s] : sums)
+            if (s.moved || s.coloured || s.other)
+                std::printf("left: %08x seen %llu tasks %zu moved %llu by %.2f most %.1f at %llu (%.0f,%.0f) size %.0f colour %llu other %llu | clear colour %llu by %.0f, texture slides %llu by %.3f\n", draw,
+                            static_cast<unsigned long long>(s.seen), s.tasks.size(), static_cast<unsigned long long>(s.moved), s.moved ? s.by / static_cast<double>(s.moved) : 0.0, s.most,
+                            static_cast<unsigned long long>(s.at), s.x, s.y, s.moved ? s.size / static_cast<double>(s.moved) : 0.0,
+                            static_cast<unsigned long long>(s.coloured), static_cast<unsigned long long>(s.other), static_cast<unsigned long long>(s.seen_colour),
+                            s.seen_colour ? s.tint / static_cast<double>(s.seen_colour) : 0.0, static_cast<unsigned long long>(s.slid), s.slid ? s.slide / static_cast<double>(s.slid) : 0.0);
+        for (const auto& [at, f] : fields)
+            if (const auto s = sums.find(at.first); s != sums.end() && (s->second.moved || s->second.other > 60))
+                std::printf("field: %08x +%x changed %llu float %llu int %llu mean %.3f from %.3f to %.3f:%s\n", at.first, at.second, static_cast<unsigned long long>(f.seen),
+                            static_cast<unsigned long long>(f.floats), static_cast<unsigned long long>(f.ints), f.by / static_cast<double>(f.seen), f.least, f.most, f.sample.c_str());
+    }
+} g_left;
+const bool g_left_on = [] {
+    if (g_left.on) g_on_label = [](dream::Memory& m) { g_left.label(m); };
+    return g_left.on;
+}();
+
+// Photo Mode (GAME-INTERNALS "Photo Mode"): the step has been made and is about to be drawn. It waits here while the
+// draw pass runs again and again for a camera that goes round the player; each pass is undone.
+static void photo_mode(dream::sh4::Ctx& c, dream::Memory& m) {
+    auto& still = dream::host::still();
+    if (!still.pressed || !still.pressed()) return;
+    const std::uint32_t player = task(m, kPlayerTask);
+    if (g_explore.active && player && dream::host::screenshots().take) {  // it has its own camera, and nothing to hide
+        dream::host::screenshots().take("Photo");
+        return;
+    }
+    const char* why = g_explore.active ? "City Explore" : !player ? "no player" : Halfway::no_play(m);
+    if (!why && g_cam.vblank - g_cam.live > 4) why = "the pad does not feed the player";
+    if (why) {
+        std::printf("photo: not now (%s) at %llu\n", why, static_cast<unsigned long long>(g_cam.vblank));
+        return;
+    }
+    auto& extra = dream::ExtraPass::get();
+    PhotoCamera camera;
+    camera.start(m, player);
+    std::printf("photo: in at vblank %llu\n", static_cast<unsigned long long>(g_cam.vblank));
+    static const bool log = std::getenv("JSR_PHOTO_LOG") != nullptr;
+    const DrawKeep state;
+    const bool learn = std::exchange(g_outlines.learn, false), ready = extra.ready;
+    g_photo_draw = true;
+    unsigned pictures = 0, left_out = 0;
+    std::uint32_t most = 0;
+    still.begin();
+    for (bool draw = true;; ++pictures) {
+        if (draw) {
+            extra.expect.clear();
+            extra.picture_words.clear();
+            extra.picture_labels.clear();
+            g_left_out = 0;
+            const bool done = extra.run(c, dream::gen::fn_0c0b34d0, [&] { camera.place(m); }, [&] {
+                collect_picture(m, extra);
+                most = std::max(most, m.read32(kListNow[0]) - g_split.at[0]);
+            });
+            left_out = std::max(left_out, g_left_out);
+            g_outlines.forget();
+            state.put_back();
+            if (!done) break;
+            if (log) camera.log(pictures);
+        }
+        dream::host::Still::Input in;
+        if (!still.show(extra.picture_words, extra.picture_labels, in) || in.leave) break;
+        if (in.guides) still.guides = !still.guides;
+        if (in.shoot && dream::host::screenshots().take) dream::host::screenshots().take("Photo");
+        draw = camera.move(m, in, g_cam.sign_x * g_cam.speed * 20.0f, g_cam.sign_y * g_cam.speed * 13.0f);
+    }
+    still.end();
+    g_photo_draw = false;
+    g_outlines.learn = learn;
+    extra.ready = ready;
+    std::printf("photo: out after %u pictures; largest solid list %x of %x, models left out %u\n", pictures, most,
+                g_split.size[0], left_out);
+}
+
 DC_HOOK_ENTRY(draw_pass) {
     auto& extra = dream::ExtraPass::get();
-    if (!g_redraw_test || extra.running()) return false;
+    if (extra.running()) return false;
+    struct Own {  // whatever is done here, the game's own draw comes next
+        ~Own() { g_halfway.begin_draw(); }
+    } own_next;
+    photo_mode(c, m);
+    if (!g_redraw_test) return false;
     const bool shown = g_redraw_test >= 3;
     const char* why = shown ? g_halfway.hold(m) : nullptr;
     extra.ready = false;
@@ -2195,24 +2586,40 @@ DC_HOOK_ENTRY(draw_pass) {
     extra.expect.clear();
     extra.picture_words.clear();
     extra.picture_labels.clear();
+    if (g_left.on && shown) {
+        g_left.look(m);
+        LeftOver::Scene scene[2];
+        for (int k = 0; k < 2; ++k) {
+            const DrawKeep own;
+            const bool learn = std::exchange(g_outlines.learn, false);
+            g_left.owner.clear();
+            extra.picture_words.clear();
+            extra.picture_labels.clear();
+            extra.run(c, dream::gen::fn_0c0b34d0, [&] { g_halfway.apply(m, static_cast<float>(k)); }, [&] { collect_picture(m, extra); });
+            scene[k] = g_left.take(extra);
+            g_outlines.learn = learn;
+            g_outlines.forget();
+            own.put_back();
+        }
+        g_left.compare(scene[0], g_cam.vblank);
+        g_left.last = std::move(scene[1]);
+        g_left.last_at = g_cam.vblank;
+        extra.picture_words.clear();
+        extra.picture_labels.clear();
+    }
     const DrawKeep state;
     g_outlines.learn = false;
     const bool done = extra.run(c, dream::gen::fn_0c0b34d0,
         [&] { if (shown) g_halfway.apply(m, g_redraw_t); },
         [&] {
-            // The see-through list went to the graphics hardware while drawing, the others are in memory.
-            if (shown) extra.add_list(extra.list.stream, extra.list.tags);
-            else extra.expect.push_back(extra.list.stream);
-            const auto& tags = dream::pvr::draw_tags();
+            if (shown) return collect_picture(m, extra);
+            extra.expect.push_back(extra.list.stream);
             for (int l = 0; l < 4; ++l) {
                 const std::uint32_t now = m.read32(kListNow[l]), at = g_split.at[l];
-                std::vector<std::uint32_t> words, labels;
+                std::vector<std::uint32_t> words;
                 if (now > at && now - at < 0x400000u) words.resize((now - at) / 4u);
                 for (std::uint32_t w = 0; w < words.size(); ++w) words[w] = m.read32(at + 4u * w);
-                if (tags.enabled)
-                    for (std::uint32_t a = at; a < at + 4u * words.size(); a += 32u) labels.push_back(tags.at(a));
-                if (shown) extra.add_list(words, labels);
-                else extra.expect.push_back(std::move(words));
+                extra.expect.push_back(std::move(words));
             }
         });
     extra.ready = shown && done;
@@ -2252,6 +2659,10 @@ DC_HOOK_ENTRY(read_pads) {
                         std::min(1.0, std::hypot(now[5], now[6]) / dreamcomp::read_f32(m, 0x8C0B2ECCu)));
     }
     dream::InputTrace::get().step();
+    return false;
+}
+DC_HOOK_ENTRY(solids_pass) {
+    PhotoCamera::solids(m);
     return false;
 }
 DC_HOOK_ENTRY(update_pass) {

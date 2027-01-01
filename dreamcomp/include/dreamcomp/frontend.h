@@ -111,6 +111,18 @@ public:
     // Each vblank: runs what the menu asked of the game, and times the test script
     // (DREAMCOMP_OVERLAY_KEYS).
     void on_vblank(std::uint64_t frame);
+    // A picture was taken / a line of text for two seconds (four when `bad`), or `ms`, over the running game. Any thread.
+    void flash();
+    void toast(std::string text, bool bad = false, unsigned ms = 0);
+    // The figures over the running game (docs/FRONTEND.md "Stats"): what to show (empty: nothing), and the image to draw in
+    // the window's corner, null until it is ready. Game thread.
+    struct StatsText {
+        std::vector<std::string> figures;
+        std::string settings;
+        bool operator==(const StatsText&) const = default;
+    };
+    void set_stats(StatsText text);
+    const std::uint32_t* stats_image(unsigned view_h, unsigned& w, unsigned& h, bool& changed);
     // While the game is paused: runs what the menu asked of the game (edits, saving).
     void on_paused_tick();
 

@@ -96,6 +96,25 @@ static void picture() {
 #endif
 }
 
+// Further arguments: picture files of 120 x 80 with a red, green, blue and white quarter (from the top left, by rows).
+static void files(int argc, char** argv) {
+    for (int i = 2; i < argc; ++i) {
+        Picture p;
+        std::string err;
+        const bool ok = load_picture(argv[i], p, &err, 4096);
+        const auto near = [&](unsigned x, unsigned y, std::uint32_t want) {
+            const std::uint32_t c = p.px[y * p.width + x];
+            for (int s = 0; s < 24; s += 8)
+                if (std::abs(static_cast<int>(c >> s & 255) - static_cast<int>(want >> s & 255)) > 24) return false;
+            return true;
+        };
+        const bool same = ok && p.width == 120 && p.height == 80 && near(20, 20, rgb(255, 0, 0)) && near(100, 20, rgb(0, 255, 0)) &&
+                          near(20, 60, rgb(0, 0, 255)) && near(100, 60, rgb(255, 255, 255));
+        std::printf("%s: %s%s\n", argv[i], same ? "right" : "WRONG ", err.c_str());
+        CHECK(same);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 2)
         return 2;
@@ -104,6 +123,7 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(dir);
     card(dir);
     picture();
+    files(argc, argv);
     std::printf(g_fail ? "%d FAILED\n" : "all passed\n", g_fail);
     return g_fail != 0;
 }

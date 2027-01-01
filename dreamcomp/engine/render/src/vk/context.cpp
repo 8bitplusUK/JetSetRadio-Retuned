@@ -214,6 +214,7 @@ bool Context::pick_device(const std::string& preferred) {
     caps_.device_name = props.deviceName;
     caps_.max_texture_size = props.limits.maxImageDimension2D;
     caps_.fragment_stores_and_atomics = features.fragmentStoresAndAtomics;
+    caps_.depth_clamp = features.depthClamp && !std::getenv("DREAM_NO_DEPTH_CLAMP");  // (tests: a card without)
     caps_.independent_blend = features.independentBlend;
     caps_.sampler_anisotropy = features.samplerAnisotropy;
 
@@ -264,6 +265,7 @@ bool Context::pick_device(const std::string& preferred) {
 
     VkPhysicalDeviceFeatures wanted{};
     wanted.fragmentStoresAndAtomics = features.fragmentStoresAndAtomics;
+    wanted.depthClamp = caps_.depth_clamp;
     wanted.independentBlend = features.independentBlend;
     wanted.samplerAnisotropy = features.samplerAnisotropy;
 
