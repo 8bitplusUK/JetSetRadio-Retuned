@@ -167,6 +167,11 @@ Traps met, each seen in a picture before it was understood:
   (2) The flash check looks at 40 x 30 points; over slats and gaps it met surfaces its neighbours show, but not at
   their points. It now looks closer before refusing (`closer` in the log). Refused there: 104 -> 8 of 709. Area of the
   blended pictures unlike both neighbours: 0.70 % -> 0.007 %. Check: `JSR_CAMERA_LOG` against `travel` in the log.
+- Frame rate drop on the stage map (owner, 2027-01-01): 41 to 44 pictures a second while the GG sign was highlighted.
+  The camera's motion comes from models that exist once; there that is mostly the turning sign, as the other icons are
+  copies. Its turn passed for the camera's (35 to 80 degrees), so a third or more of the blends were refused as cuts.
+  After a jump all models are now asked: more than half of the points exactly where they were means a camera that
+  stands still. On the map 78 % and more, in eight other scenes at most 19 % (17.5 % at a real cut).
 - Known and left alone: something that turns about half round between two pictures gets thin half way
   (a person turning on the spot). Drawing it unblended instead was tried and made other pictures worse.
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1 (2027-01-01)
+
+Notes: [docs/releases/1.3.1.md](docs/releases/1.3.1.md), [Linux](docs/releases/1.3.1-linux.md).
+
+- Stage map: the frame rate no longer drops to about 42 while the Shibuya GG icon is highlighted.
+- Widescreen: the graffiti pages and the music player fill the sides of the screen with their background colours instead of black.
+
 ## 1.3.0 (2027-01-01)
 
 Notes: [docs/releases/1.3.0.md](docs/releases/1.3.0.md), [Linux](docs/releases/1.3.0-linux.md).

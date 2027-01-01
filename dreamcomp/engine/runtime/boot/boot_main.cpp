@@ -787,14 +787,14 @@ struct Live {
         static const bool log = std::getenv("DREAM_INTERP_LOG") != nullptr;
         if (log)
             std::printf("blend %llu: %s camera %d turn %.2f travel %.2f median %.1f strange %.3f "
-                        "shadow %.3f vertices %u steps %.1f %.1f %.1f %.1f %.1f %.1f waited %.1f sum %016llx\n",
+                        "shadow %.3f vertices %u steps %.1f %.1f %.1f %.1f %.1f %.1f waited %.1f sum %016llx unmoved %.3f\n",
                         static_cast<unsigned long long>(blend_frame_no),
                         blend_ok ? (st.looked_closer ? "closer" : "yes") : st.flash ? "flash" : "cut", st.track.camera ? 1 : 0,
                         st.track.turn, st.track.travel, st.median_motion, st.strange,
                         st.strange_shadow, st.match.vertices_b, st.step_ms[0], st.step_ms[1],
                         st.step_ms[2], st.step_ms[3], st.step_ms[4], st.step_ms[5],
                         std::chrono::duration<double, std::milli>(t1 - t0).count(),
-                        static_cast<unsigned long long>(blend_ok ? checksum(interp_frame) : 0));
+                        static_cast<unsigned long long>(blend_ok ? checksum(interp_frame) : 0), st.track.unmoved);
         if (!blend_ok) {
             ++(st.flash ? interp_flashes : interp_cuts);
             return;

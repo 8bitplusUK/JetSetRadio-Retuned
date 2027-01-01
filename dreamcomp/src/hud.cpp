@@ -500,9 +500,97 @@ unsigned remove(dream::render::Frame& frame, const PortInfo::HudRule& rule) {
     return gone;
 }
 
-void fit_4x3(dream::render::Frame& frame, float aspect, bool black_sides) {
+namespace {
+
+// What fit_4x3 puts beside a screen: strips that go on with its background picture.
+struct Sides {
+    bool found = false;
+    std::size_t list = 0;
+    dream::render::Polygon look;
+    dream::render::Vertex at[2][2];  // left / right, top / bottom: as the picture is there
+};
+
+Sides background_sides(const dream::render::Frame& frame) {
+    constexpr float kSlack = 0.5f;
+    constexpr float kInside = 2.0f;  // pixels: the outermost column is mixed with the texture's edge
+    Sides out;
+    float back = 0.0f, fade = 0.0f, front = 0.0f;
+    const auto flat = [&](const dream::render::Polygon& p, float& x0, float& x1, float& y0, float& y1) {
+        x0 = y0 = 1e9f, x1 = y1 = -1e9f;
+        for (std::uint32_t i = 0; i < p.count; ++i) {
+            const auto& v = frame.vertices[p.first + i];
+            if (v.z != frame.vertices[p.first].z)
+                return false;
+            x0 = std::min(x0, v.x), x1 = std::max(x1, v.x), y0 = std::min(y0, v.y), y1 = std::max(y1, v.y);
+        }
+        return p.count != 0;
+    };
+    const auto covers = [&](float x0, float x1, float y0, float y1) {
+        return x0 <= kSlack && x1 >= 640.0f - kSlack && y0 <= kSlack && y1 >= 480.0f - kSlack;
+    };
+    float x0, x1, y0, y1;
+    for (std::size_t l = 0; l < frame.lists.size(); ++l)
+        for (const auto& p : frame.lists[l]) {
+            if (!(p.pcw & 0x8u) || p.count != 4 || !flat(p, x0, x1, y0, y1) || !covers(x0, x1, y0, y1))
+                continue;
+            const auto* v = &frame.vertices[p.first];
+            if (out.found && v->z >= back)
+                continue;
+            // The picture at a place on one of its sides, from the corners of that row.
+            const auto corner = [&](bool right, bool low) -> const dream::render::Vertex* {
+                for (int i = 0; i < 4; ++i)
+                    if (v[i].x == (right ? x1 : x0) && v[i].y == (low ? y1 : y0))
+                        return v + i;
+                return nullptr;
+            };
+            bool whole = true;
+            for (int low = 0; low < 2; ++low) {
+                const auto *a = corner(false, low != 0), *b = corner(true, low != 0);
+                if (!(whole = whole && a && b))
+                    break;
+                for (int right = 0; right < 2; ++right) {
+                    const float t = ((right ? 640.0f - kInside : kInside) - x0) / (x1 - x0);
+                    auto& e = out.at[right][low];
+                    e = right ? *b : *a;
+                    e.u = a->u + (b->u - a->u) * t;
+                    e.v = a->v + (b->v - a->v) * t;
+                }
+            }
+            if (!whole)
+                continue;
+            out.found = true;
+            out.list = l;
+            out.look = p;
+            back = v->z;
+        }
+    if (!out.found)
+        return out;
+    // In front of everything but a fade: an untextured layer over the whole screen.
+    for (const auto& list : frame.lists)
+        for (const auto& p : list)
+            if (!(p.pcw & 0x8u) && flat(p, x0, x1, y0, y1) && covers(x0, x1, y0, y1))
+                if (const float z = frame.vertices[p.first].z; z > back && (fade == 0.0f || z < fade))
+                    fade = z;
+    front = back;
+    for (const auto& list : frame.lists)
+        for (const auto& p : list)
+            for (std::uint32_t i = 0; i < p.count; ++i)
+                if (const float z = frame.vertices[p.first + i].z; fade == 0.0f || z < fade)
+                    front = std::max(front, z);
+    front *= 1.001f;
+    if (fade != 0.0f && front >= fade)
+        front = fade * 0.9999f;
+    for (auto& side : out.at)
+        for (auto& e : side) e.z = front;
+    return out;
+}
+
+}  // namespace
+
+void fit_4x3(dream::render::Frame& frame, float aspect, bool black_sides, bool fill_sides) {
     const float k = (4.0f / 3.0f) / aspect;
     constexpr float kSlack = 0.5f;  // art ending on the last pixel column counts as reaching it
+    const Sides sides = fill_sides && k < 1.0f ? background_sides(frame) : Sides{};
     auto background = [&](const dream::render::Polygon& p) {
         if (p.count == 0 || (p.pcw & 0x8u))
             return false;
@@ -543,6 +631,39 @@ void fit_4x3(dream::render::Frame& frame, float aspect, bool black_sides) {
                     x = 320.0f + (x - 320.0f) * k;
             }
         }
+    if (sides.found) {
+        const float edge = 320.0f - 320.0f * k;
+        constexpr auto kTranslucent = static_cast<std::size_t>(dream::render::ListType::Translucent);
+        // A see-through picture first gets black right behind it, as it has on the screen itself: what is
+        // parked there would show through.
+        for (const bool black : {true, false})
+        for (const int right : {0, 1}) {
+            if (black && sides.list != kTranslucent)
+                continue;
+            dream::render::Polygon p = sides.look;
+            p.first = static_cast<std::uint32_t>(frame.vertices.size());
+            p.tag = p.draw = 0;
+            if (black) {
+                p.pcw &= ~0x8u;
+                p.tsp = (1u << 29) | (2u << 22) | (1u << 20);  // replaces what is there, no fog, alpha used
+                p.tcw = 0;
+            }
+            for (const int low : {0, 1})
+                for (const float x : {right ? 640.0f - edge : -64.0f, right ? 704.0f : edge}) {
+                    dream::render::Vertex v = sides.at[right][low];
+                    v.x = x;
+                    if (black) {
+                        v.z *= 0.9999f;
+                        v.base = 0xFF000000u;
+                        v.offset = 0;
+                    }
+                    frame.vertices.push_back(v);
+                }
+            frame.lists[sides.list].push_back(p);
+        }
+        frame.max_z = std::max(frame.max_z, sides.at[0][0].z);
+        return;
+    }
     if (!black_sides || k >= 1.0f)
         return;
     constexpr float kFront = 60000.0f;  // 1/w: nearer than anything a game draws

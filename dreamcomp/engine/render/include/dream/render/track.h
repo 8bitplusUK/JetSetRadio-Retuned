@@ -32,6 +32,7 @@ struct TrackStats {
     // turned, in degrees, and moved, in the game's own units.
     bool camera = false;
     float turn = 0, travel = 0;
+    float unmoved = 0;  // after a jump: the share of the models' points that are exactly where they were
     // The same as a map from a point seen now to where the older camera saw it (rows x, y,
     // distance; x and y are screen position times distance over the focal length).
     double back[3][4] = {};

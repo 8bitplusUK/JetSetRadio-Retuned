@@ -269,12 +269,16 @@ double stray(const Rigid& r, const Pair& p) {
     return p.before.w > 0 ? kFocal * dist(r.old(p.now), p.before) / p.before.w : 1e9;
 }
 
+constexpr double kJump = 5.0;  // further than a camera goes in one picture without a cut
+bool jumped(const Rigid& r) {
+    return dist(r.old({0, 0, 0}), {0, 0, 0}) > kJump || dist(r.old({0, 0, 1}), {0, 0, 1}) > kJump;
+}
+
 // The motion that the largest part of the points share, when some move on their own: the best of
 // many fits to four points at random, then refitted to all that agree with it. Points that stand
 // still agree to a hundredth of a pixel, so closeness counts, not only being within a pixel: a motion
 // half way between the camera's and a distant train's agreed with more points (Bantam Street).
 Rigid common_motion(const std::vector<Pair>& pairs) {
-    constexpr double kJump = 5.0;  // further than a camera goes in one picture without a cut
     Rigid best;
     if (pairs.size() < 24)
         return best;
@@ -358,7 +362,7 @@ Rigid common_motion(const std::vector<Pair>& pairs) {
     }
     // Points far away and nearly on one plane say little about the camera's own place: the fit can
     // put it anywhere. A jump, with most of the scene within a pixel of where it was, is no jump.
-    if (dist(best.old({0, 0, 0}), {0, 0, 0}) > kJump || dist(best.old({0, 0, 1}), {0, 0, 1}) > kJump) {
+    if (jumped(best)) {
         const Rigid none;
         std::size_t still = 0;
         for (const Pair& p : pairs) still += miss(none, p) < 1.0;
@@ -624,6 +628,35 @@ void track_models(const Frame& A, const Frame& B, std::vector<TrackedVertex>& ou
             samples(d.first[0], d.second[0], pairs);
         }
     camera = common_motion(pairs);
+    // Something with many points that turns in front of a still picture passes for the scenery when the
+    // rest are copies, which had no say above (the GG sign on Jet Set Radio's stage map). After a real
+    // jump of the camera little is exactly where it was: at most 19 % of the
+    // points in six scenes of Jet Set Radio, 78 % and more on that map.
+    if (camera.ok && jumped(camera)) {
+        std::size_t all = 0, unmoved = 0;
+        for (const auto& [key, d] : keys) {
+            if (d.first.empty())
+                continue;
+            for (const std::uint32_t j : d.second) {
+                std::size_t most = 0, n = 0;
+                for (const std::uint32_t i : d.first) {
+                    pairs.clear();
+                    samples(i, j, pairs);
+                    std::size_t here = 0;
+                    for (const Pair& p : pairs) here += dist(p.now, p.before) < 1e-6 * std::abs(p.now.w);
+                    most = std::max(most, here);
+                    n = std::max(n, pairs.size());
+                }
+                all += n;
+                unmoved += most;
+            }
+        }
+        st.unmoved = all ? static_cast<float>(unmoved) / static_cast<float>(all) : 0.0f;
+        if (st.unmoved > 0.5f) {
+            camera = Rigid{};
+            camera.ok = true;
+        }
+    }
     // Copies of a model in one object share the key, and their order shifts when one leaves the
     // view: each takes the one nearest to where the camera's motion puts it.
     std::vector<const std::pair<Order, Order>*> copies;

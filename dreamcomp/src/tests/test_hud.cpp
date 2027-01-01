@@ -351,6 +351,51 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Filled sides: the background picture's own edge, in front of what is parked there, behind the fade.
+    for (const bool faded : {false, true}) {
+        dream::render::Frame f;
+        sprite(f, 0, 0, 640, 480, 0.1f, 0x77, 4);
+        for (int i = 0; i < 4; ++i) {
+            auto& v = f.vertices[f.lists[4][0].first + i];
+            v.u = v.x / 640.0f, v.v = v.y / 480.0f;
+        }
+        sprite(f, 700, 0, 730, 60, 5.0f, 0x1234, 4);  // parked beside the screen
+        if (faded) {
+            sprite(f, 0, 0, 640, 480, 10.0f, 0, 4);
+            f.lists[4].back().pcw &= ~0x8u;
+        }
+        const std::size_t before = f.lists[4].size();
+        auto seen_through = f;
+        seen_through.lists[2] = f.lists[4];
+        seen_through.lists[4].clear();
+        hud::fit_4x3(seen_through, aspect, true, true);
+        const auto& t = seen_through.lists[2];
+        CHECK(t.size() == before + 4);  // black behind each side, in front of what is parked there
+        if (t.size() == before + 4) {
+            const auto &black = seen_through.vertices[t[before].first], &side = seen_through.vertices[t[before + 2].first];
+            CHECK((t[before].pcw & 0x8u) == 0 && black.base == 0xFF000000u);
+            CHECK(black.z > 5.0f && black.z < side.z && side.z < 10.0f);
+        }
+        hud::fit_4x3(f, aspect, true, true);
+        CHECK(f.lists[2].empty());
+        const auto& l = f.lists[4];
+        CHECK(l.size() == before + 2);
+        if (l.size() == before + 2) {
+            const auto *a = &f.vertices[l[before].first], *b = &f.vertices[l[before + 1].first];
+            CHECK(l[before].tcw == 0x77 && l[before + 1].tcw == 0x77);
+            CHECK(a[0].x < 0.0f && near(a[1].x, 320.0f - 320.0f * k) && near(b[0].x, 320.0f + 320.0f * k) && b[1].x > 640.0f);
+            CHECK(near(a[0].u * 640.0f, 2.0f) && near(a[3].u * 640.0f, 2.0f) && near(b[0].u * 640.0f, 638.0f));
+            CHECK(near(a[0].v, 0.0f) && near(a[3].v, 1.0f));
+            CHECK(a[0].z > 5.0f && b[0].z > 5.0f && a[0].z < 10.0f);
+        }
+    }
+    {  // no such picture: black, when asked for
+        dream::render::Frame f;
+        sprite(f, 700, 0, 730, 60, 5.0f, 0x1234, 4);
+        hud::fit_4x3(f, aspect, true, true);
+        CHECK(f.lists[2].size() == 2);
+    }
+
     // A flat piece of a projected model is not HUD; the same piece without the label is. A dimming
     // quad that covered the 4:3 screen reaches both sides; a narrower one is left alone.
     {

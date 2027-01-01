@@ -102,6 +102,8 @@ struct PortInfo {
     bool (*keep_4x3)(dream::System& sys) = nullptr;
     // Of those screens, the ones whose sides are covered with black (hud::fit_4x3).
     bool (*black_sides)(dream::System& sys) = nullptr;
+    // And the ones whose background picture goes on to the sides in its own edge colours (hud::fit_4x3).
+    bool (*fill_sides)(dream::System& sys) = nullptr;
 
     // Widescreen HUD correction (anamorphic ports). The game draws its 2D HUD in 640x480 screen
     // space, so the horizontal stretch that widens the 3D view also widens the HUD. Primitives

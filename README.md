@@ -2,8 +2,8 @@
 
 Brought to you by **8bitplus** ([www.8bitplus.co.uk](https://www.8bitplus.co.uk)).
 
-**Version 1.3.0**: Photo Mode, reverse skating on a button, much faster installs, and a [Linux](#linux) version. See
-[CHANGELOG.md](CHANGELOG.md) and [the release notes](docs/releases/1.3.0.md).
+**Version 1.3.1**: a steady 60 on the stage map, and no more black sides on the graffiti and music screens. For Windows and
+[Linux](#linux). See [CHANGELOG.md](CHANGELOG.md) and [the release notes](docs/releases/1.3.1.md).
 
 A static recompilation of the Sega Dreamcast game *Jet Set Radio* (Europe, MK-5105850) to a native
 Windows or Linux program, built with [dreamcomp](dreamcomp/README.md) on
@@ -147,12 +147,13 @@ the Updates card.
 ## Known issues
 
 - The load and save screens, the garage's SYSTEM menu, music player and graffiti screens, and the stage
-  map stay 4:3 in the middle of a wide picture.
+  map stay 4:3 in the middle of a wide picture. Their background colours fill the sides; the stage map's sides are black.
 - In widescreen, the last letters of "NOW LOADING" can appear late while it slides in.
 - With **Redraw 60**, a small flaw may flash up now and then in the garage, menus and City Explore.
   **Original 30** shows only the game's own pictures.
 - With **Redraw 60**, the timer, HUD and some small effects still move at 30 pictures a second in the levels.
-- See the release notes for what has and has not been tested: [1.3.0](docs/releases/1.3.0.md),
+- See the release notes for what has and has not been tested: [1.3.1](docs/releases/1.3.1.md),
+  [1.3.1 Linux](docs/releases/1.3.1-linux.md), [1.3.0](docs/releases/1.3.0.md),
   [1.3.0 Linux](docs/releases/1.3.0-linux.md), [1.2.1](docs/releases/1.2.1.md),
   [1.2.0](docs/releases/1.2.0.md),
   [1.1.3](docs/releases/1.1.3.md), [1.1.2](docs/releases/1.1.2.md),

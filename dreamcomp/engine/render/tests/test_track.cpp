@@ -435,6 +435,37 @@ TEST_CASE("track: a camera that stands still is not sent away by a far, flat sce
     CHECK(s.travel < 5.0f);
 }
 
+TEST_CASE("track: a sign that turns in front of a still picture is not the camera") {
+    // The sign has most of the models that exist once; what stands still are copies of one model.
+    // With the copies gone the same turn is the camera's.
+    for (const bool copies : {true, false}) {
+        Frame a, b;
+        a.draws = b.draws = {{}};
+        constexpr float kFocal = 417.0f;
+        const auto add = [](Frame& f, std::uint32_t tag, float x, float y, float w, float turn) {
+            const auto first = static_cast<std::uint32_t>(f.points.size());
+            for (int k = 0; k < 4; ++k) {
+                const float px = x + 2.0f * (k & 1), pz = 3.0f * (k >> 1) - 1.0f;
+                const float c = std::cos(turn), s = std::sin(turn);
+                const float vx = c * px + s * pz, vz = w + c * pz - s * px, vy = y + 1.5f * (k & 1) + k;
+                f.points.push_back({320.0f + kFocal * vx / vz, 240.0f + kFocal * vy / vz, 1.0f / vz});
+            }
+            f.draws.push_back({tag, first, 4});
+        };
+        for (Frame* f : {&a, &b}) {
+            for (std::uint32_t n = 0; n < 8; ++n)
+                add(*f, 100 + n, -8.0f + 2.0f * n, -3.0f + 1.3f * (n % 5), 60.0f, f == &a ? 0.0f : 0.6f);
+            for (std::uint32_t n = 0; copies && n < 24; ++n)
+                add(*f, 500, -30.0f + 2.5f * n, -12.0f + 4.0f * (n % 6), 60.0f, 0.0f);
+        }
+        std::vector<TrackedVertex> t;
+        TrackStats s;
+        track_vertices(a, b, t, s);
+        REQUIRE(s.camera);
+        CHECK(s.turn == doctest::Approx(copies ? 0.0f : 0.6f * 57.29578f).epsilon(0.01));
+    }
+}
+
 TEST_CASE("track: things that drift by less than a pixel do not pull the camera off") {
     Frame a, b;
     a.draws = b.draws = {{}};

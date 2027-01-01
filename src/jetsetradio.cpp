@@ -208,8 +208,16 @@ bool screen_4x3(dream::System& sys) {
            sys.memory.read32(kTasks + 4u * kMusicPlayerTask) != 0;
 }
 
-// The graffiti pages park unused keys beside the screen; saving one is the card screen, whose
-// background goes on to the sides.
+// The graffiti pages and the music player have a background picture, whose edge colours go on to the
+// sides (owner, 2027-01-01). The stage map keeps black sides, as its map is a picture of its own.
+bool screen_fill_sides(dream::System& sys) {
+    return (sys.memory.read32(kTasks + 4u * kGraffitiTask) != 0 ||
+            sys.memory.read32(kTasks + 4u * kMusicPlayerTask) != 0) &&
+           sys.memory.read32(kTasks + 4u * kCardScreenTask) == 0;
+}
+
+// The graffiti pages park unused keys beside the screen: black there while they have no background
+// picture. Saving one is the card screen, whose background goes on to the sides.
 bool screen_black_sides(dream::System& sys) {
     return sys.memory.read32(kTasks + 4u * kGraffitiTask) != 0 &&
            sys.memory.read32(kTasks + 4u * kCardScreenTask) == 0;
@@ -1253,6 +1261,7 @@ const dreamcomp::PortInfo kInfo = [] {
     p.fixed_aspects = true;
     p.keep_4x3 = &screen_4x3;
     p.black_sides = &screen_black_sides;
+    p.fill_sides = &screen_fill_sides;
     // The HUD keeps its 4:3 proportions: Jet Grind Radio's rule (dreamcomp docs/HUD.md), the same
     // engine and art: the HUD is flat polygons, not sprites, at 1/w 1.11-6.67, 3D below 0.05.
     p.hud.enabled = true;

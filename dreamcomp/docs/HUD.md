@@ -124,6 +124,11 @@ width instead of black bars. For a menu whose art is only one 4:3 screen wide (J
 memory card screen). The game may build a screen's first frame before the next vblank: then also set the
 4:3 view from a hook where the screen is made.
 
+`PortInfo::fill_sides(sys)` (2027-01-01): for a screen whose background is a picture, one textured rectangle over the
+whole screen. Its colours two pixels inside each side go on to the picture's edge, row by row, in front of anything
+parked beside the screen and behind a fade (an untextured layer over the screen), so they darken with it. Black lies
+behind them when the picture is see-through. Without such a picture in the frame, `black_sides` applies.
+
 ## Sharp 2D (upscaled fonts and HUD art)
 
 Fonts and HUD art are packed tight in their textures and drawn as screen-aligned quads that map

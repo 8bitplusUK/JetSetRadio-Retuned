@@ -120,6 +120,9 @@ unsigned remove(dream::render::Frame& frame, const PortInfo::HudRule& rule);
 // that reach both sides of the 640-wide screen are backgrounds: their vertices on or past a side
 // go to the picture's edge instead, so flat colours fill the width and not black bars.
 // With `black_sides` the sides are covered: art the game parks beside its 4:3 screen stays unseen.
-void fit_4x3(dream::render::Frame& frame, float aspect, bool black_sides = false);
+// With `fill_sides` they are covered with the colours the screen's background picture (one textured
+// rectangle that covers the screen) has along its own sides, row by row, behind any fade. Without such
+// a picture in the frame nothing is filled, and `black_sides` applies.
+void fit_4x3(dream::render::Frame& frame, float aspect, bool black_sides = false, bool fill_sides = false);
 
 }  // namespace dreamcomp::hud
